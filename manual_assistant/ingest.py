@@ -23,6 +23,7 @@ CHUNKER_VERSION = 1  # bump when chunking changes, so cached chunks are rebuilt
 
 # "5.3.2 Operating conditions", but not a sentence or a contents line with a page number.
 HEADING = re.compile(r"^\d+(\.\d+){0,3}\s+[A-Z][^.]{2,70}(?<!\d)$")
+CONTENTS_LINE = re.compile(r"\.{5,}\s*\d+$")  # "2.1 Core ........ 5"
 
 Line = tuple[int, str]  # (1-based page number, text)
 Progress = Callable[[int, int], None]
@@ -107,6 +108,9 @@ def read_pdf(data: bytes, name: str, progress: Progress | None = None) -> Docume
         if len(section) < 2 and title:
             continue  # a heading directly followed by its first subsection
         for part in _split(section):
+            # A contents page repeats every heading, so it would match every search.
+            if sum(bool(CONTENTS_LINE.search(text)) for _, text in part) * 2 >= len(part):
+                continue
             chunks.append(
                 Chunk(
                     id=f"{name}:{len(chunks)}",

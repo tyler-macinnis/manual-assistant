@@ -1,0 +1,120 @@
+"""The model interface, and a client for a local Ollama server (standard library only)."""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from typing import Any, Protocol
+
+OLLAMA_URL = "http://localhost:11434"
+# Chosen by the evals on the tuning split; see "Models" in the README.
+DEFAULT_EMBED_MODEL = "nomic-embed-text"
+DEFAULT_CHAT_MODEL = "qwen2.5:7b"
+
+LIST_TIMEOUT = 5.0
+EMBED_TIMEOUT = 300.0  # the first batch also loads the model
+CHAT_TIMEOUT = 300.0
+# Ollama's default context would silently cut off the retrieved excerpts.
+CONTEXT_TOKENS = 8192
+
+
+class AIError(Exception):
+    """Any failure talking to the model server."""
+
+
+class OllamaUnavailable(AIError):
+    """Nothing is listening at the Ollama address."""
+
+
+class OllamaTimeout(AIError):
+    """Ollama accepted the request but did not answer in time."""
+
+
+class ModelMissing(AIError):
+    """The requested model has not been pulled."""
+
+    def __init__(self, model: str) -> None:
+        super().__init__(f"model {model!r} is not installed (run: ollama pull {model})")
+        self.model = model
+
+
+class LLMClient(Protocol):
+    """What the rest of the package needs from a model server."""
+
+    def list_models(self) -> list[str]: ...
+
+    def embed(self, model: str, texts: list[str]) -> list[list[float]]: ...
+
+    def chat(
+        self,
+        model: str,
+        messages: list[dict[str, str]],
+        response_format: dict[str, Any] | None = None,
+    ) -> str:
+        """The assistant's reply text. response_format is a JSON schema."""
+        ...
+
+
+class OllamaClient:
+    def __init__(self, base_url: str = OLLAMA_URL) -> None:
+        self.base_url = base_url.rstrip("/")
+
+    def list_models(self) -> list[str]:
+        models = self._request("/api/tags", None, LIST_TIMEOUT).get("models")
+        if not isinstance(models, list):
+            raise AIError("Ollama returned an unexpected model list")
+        return [m["name"] for m in models if isinstance(m, dict) and isinstance(m.get("name"), str)]
+
+    def embed(self, model: str, texts: list[str]) -> list[list[float]]:
+        data = self._request("/api/embed", {"model": model, "input": texts}, EMBED_TIMEOUT)
+        vectors = data.get("embeddings")
+        if not isinstance(vectors, list) or len(vectors) != len(texts):
+            raise AIError("Ollama returned an unexpected embedding response")
+        return vectors
+
+    def chat(
+        self,
+        model: str,
+        messages: list[dict[str, str]],
+        response_format: dict[str, Any] | None = None,
+    ) -> str:
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "stream": False,
+            "options": {"temperature": 0, "num_ctx": CONTEXT_TOKENS},
+        }
+        if response_format:
+            payload["format"] = response_format
+        message = self._request("/api/chat", payload, CHAT_TIMEOUT).get("message")
+        if not isinstance(message, dict):
+            raise AIError("Ollama returned an unexpected chat response")
+        return str(message.get("content") or "")
+
+    def _request(self, path: str, payload: dict[str, Any] | None, timeout: float) -> dict:
+        """POST the payload as JSON, or GET when there is none."""
+        request = urllib.request.Request(
+            self.base_url + path,
+            data=json.dumps(payload).encode("utf-8") if payload else None,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                data = json.load(response)
+        except urllib.error.HTTPError as exc:  # before OSError: it is a subclass
+            if exc.code == 404 and payload:
+                raise ModelMissing(payload["model"]) from exc
+            raise AIError(f"Ollama returned HTTP {exc.code}") from exc
+        except OSError as exc:
+            # A connect timeout arrives wrapped in URLError, a read timeout bare.
+            if isinstance(getattr(exc, "reason", exc), TimeoutError):
+                raise OllamaTimeout("Ollama did not answer in time") from exc
+            raise OllamaUnavailable(
+                "could not reach Ollama at " + self.base_url + " (is it running?)"
+            ) from exc
+        except ValueError as exc:
+            raise AIError("Ollama returned a response that is not JSON") from exc
+        if not isinstance(data, dict):
+            raise AIError("Ollama returned an unexpected response")
+        return data
