@@ -1,0 +1,3 @@
+# Dark by default: the light theme is hard on the eyes on a projector.
+[theme]
+base = "dark"
