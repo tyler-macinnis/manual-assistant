@@ -175,6 +175,9 @@ class Cache:
             return _document(name, sha, *row)
         doc = read_pdf(data, name, progress)
         with self.db:
+            # One document per name: a new revision replaces the old one, whose
+            # chunk ids would otherwise collide with the new ones.
+            self.db.execute("DELETE FROM docs WHERE name = ?", (name,))
             self.db.execute(
                 "INSERT OR REPLACE INTO docs VALUES (?, ?, ?, ?, ?, ?)",
                 (
@@ -186,6 +189,7 @@ class Cache:
                     json.dumps([asdict(c) for c in doc.chunks]),
                 ),
             )
+            self.db.execute("DELETE FROM vectors WHERE sha NOT IN (SELECT sha FROM docs)")
         return doc
 
     def documents(self) -> list[Document]:
@@ -201,9 +205,11 @@ class Cache:
     ) -> list[array]:
         """One unit vector per chunk, embedded only the first time."""
         total = len(doc.chunks)
+        prefix = prefixes(model)[1]
+        key = f"{model}|{prefix}"  # editing a prefix must not reuse vectors made with the old one
         row = self.db.execute(
             "SELECT dim, data FROM vectors WHERE sha = ? AND model = ? AND version = ?",
-            (doc.sha256, model, CHUNKER_VERSION),
+            (doc.sha256, key, CHUNKER_VERSION),
         ).fetchone()
         if row and row[0] and len(row[1]) == total * row[0] * 4:
             flat = array("f")
@@ -212,7 +218,6 @@ class Cache:
                 progress(total, total)
             return [flat[i * row[0] : (i + 1) * row[0]] for i in range(total)]
 
-        prefix = prefixes(model)[1]
         vectors: list[array] = []
         for start in range(0, total, EMBED_BATCH):
             batch = doc.chunks[start : start + EMBED_BATCH]
@@ -226,7 +231,7 @@ class Cache:
         with self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO vectors VALUES (?, ?, ?, ?, ?)",
-                (doc.sha256, model, CHUNKER_VERSION, len(vectors[0]) if vectors else 0, flat.tobytes()),
+                (doc.sha256, key, CHUNKER_VERSION, len(vectors[0]) if vectors else 0, flat.tobytes()),
             )
         return vectors
 

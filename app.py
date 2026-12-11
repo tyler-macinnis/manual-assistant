@@ -52,10 +52,13 @@ if st.sidebar.button("Load the ST documents", help="DS8626 and ES0182, fetched b
         st.sidebar.warning("None found. Run: python scripts/fetch_docs.py")
     for path in found:
         files[path.stem] = path.read_bytes()
-for upload in st.sidebar.file_uploader("Or upload PDFs", type="pdf", accept_multiple_files=True) or []:
+# The uploader keeps its files across reruns; a new key is the only way to empty it.
+uploader = f"uploads-{st.session_state.get('clears', 0)}"
+for upload in st.sidebar.file_uploader("Or upload PDFs", type="pdf", accept_multiple_files=True, key=uploader) or []:
     files[doc_name(upload.name)] = upload.getvalue()
 if files and st.sidebar.button("Clear documents"):
     files.clear()
+    st.session_state["clears"] = st.session_state.get("clears", 0) + 1
     st.rerun()
 
 if not files:
@@ -65,15 +68,19 @@ if not files:
 # Reading and embedding are cached by file hash, so this is quick after the first time.
 cache = Cache()
 docs = []
+# A refused file stays in the uploader, so remember the refusal instead of re-reading it on every rerun.
+refused: dict[int, str] = st.session_state.setdefault("refused", {})
 bar = st.progress(0.0, text="Indexing")
 for name, data in list(files.items()):
-    try:
-        docs.append(
-            cache.load(data, name, lambda d, t, n=name: bar.progress(d / t, text=f"Reading {n}: page {d} of {t}"))
-        )
-    except (NoTextLayer, ValueError) as exc:
-        st.error(str(exc))
-        del files[name]
+    if hash(data) not in refused:
+        try:
+            docs.append(
+                cache.load(data, name, lambda d, t, n=name: bar.progress(d / t, text=f"Reading {n}: page {d} of {t}"))
+            )
+            continue
+        except (NoTextLayer, ValueError) as exc:
+            refused[hash(data)] = str(exc)
+    st.error(refused[hash(data)])
 try:
     index = build_index(
         docs, cache, client, embed_model,

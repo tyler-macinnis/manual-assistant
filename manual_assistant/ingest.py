@@ -94,14 +94,14 @@ def read_pdf(data: bytes, name: str, progress: Progress | None = None) -> Docume
         )
 
     lines = _body_lines(pages)
-    heads = _outline_heads(reader, lines) or _heading_heads(lines)
+    first_line: dict[int, int] = {}  # page -> index of its first line
+    for index, (page, _) in enumerate(lines):
+        first_line.setdefault(page, index)
+    heads = _outline_heads(reader, lines, first_line) or _heading_heads(lines)
     if not heads or heads[0][0] > 0:
         heads.insert(0, (0, "", ""))  # text before the first heading, or all of it
 
     chunks: list[Chunk] = []
-    first_line: dict[int, int] = {}
-    for index, (page, _) in enumerate(lines):
-        first_line.setdefault(page, index)
 
     for (start, title, path), (end, _, _) in zip(heads, heads[1:] + [(len(lines), "", "")]):
         section = lines[start:end]
@@ -161,7 +161,9 @@ def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
-def _outline_heads(reader: PdfReader, lines: list[Line]) -> list[tuple[int, str, str]]:
+def _outline_heads(
+    reader: PdfReader, lines: list[Line], first_line: dict[int, int]
+) -> list[tuple[int, str, str]]:
     """(line index, title, path) for each PDF outline entry found in the text."""
     entries: list[tuple[int, str, str]] = []  # (page, title, path)
 
@@ -184,10 +186,6 @@ def _outline_heads(reader: PdfReader, lines: list[Line]) -> list[tuple[int, str,
         walk(reader.outline, [])
     except Exception:
         return []
-
-    first_line: dict[int, int] = {}
-    for index, (page, _) in enumerate(lines):
-        first_line.setdefault(page, index)
 
     # The outline's order is not the text's: a table listed under its section
     # can sit after the next heading. So look over the whole page, then sort.

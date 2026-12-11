@@ -1,6 +1,6 @@
 import pytest
 
-from manual_assistant.index import IDENTIFIER, Cache, Index, _fuse, build_index, prefixes
+from manual_assistant.index import IDENTIFIER, PREFIXES, Cache, Index, _fuse, build_index, prefixes
 from manual_assistant.ingest import Chunk
 
 from .fakes import FakeClient
@@ -88,6 +88,25 @@ def test_cache_reads_and_embeds_a_pdf_only_once(tmp_path, monkeypatch):
     # Another embedding model has its own vectors.
     build_index([again], cache, client, "other-embed")
     assert len(client.embed_calls) == 3
+
+
+def test_a_new_revision_replaces_the_old_one_under_the_same_name():
+    cache = Cache(":memory:")
+    old = cache.load(make_pdf([["1 A", "revision one says 3.6 V", "x"]]), "man")
+    build_index([old], cache, FakeClient(), "fake-embed")
+    new = cache.load(make_pdf([["1 A", "revision two says 4.0 V", "x"]]), "man")
+    assert [d.sha256 for d in cache.documents()] == [new.sha256]  # no colliding "man:0"
+    assert cache.db.execute("SELECT COUNT(*) FROM vectors").fetchone() == (0,)
+
+
+def test_changing_a_document_prefix_embeds_again(monkeypatch):
+    client = FakeClient()
+    cache = Cache(":memory:")
+    doc = cache.load(make_pdf([["1 Intro", "Some text here."] * 2]), "m")
+    build_index([doc], cache, client, "nomic-embed-text")
+    monkeypatch.setitem(PREFIXES, "nomic-embed-text", ("search_query: ", "passage: "))
+    build_index([doc], cache, client, "nomic-embed-text")
+    assert [calls[0][:8] for calls in client.embed_calls] == ["search_d", "passage:"]
 
 
 def test_embedding_models_get_their_task_prefixes():
