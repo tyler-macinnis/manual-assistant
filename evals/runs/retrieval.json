@@ -1,0 +1,62 @@
+{
+ "nomic-embed-text": {
+  "date": "2026-12-11",
+  "tune/keyword": {
+   "hits": 14,
+   "total": 18,
+   "misses": [
+    "s03",
+    "s05",
+    "r02",
+    "b03"
+   ]
+  },
+  "tune/embedding": {
+   "hits": 13,
+   "total": 18,
+   "misses": [
+    "s01",
+    "s03",
+    "r02",
+    "p01",
+    "b01"
+   ]
+  },
+  "tune/hybrid": {
+   "hits": 14,
+   "total": 18,
+   "misses": [
+    "s03",
+    "r02",
+    "b01",
+    "b03"
+   ]
+  },
+  "heldout/keyword": {
+   "hits": 15,
+   "total": 18,
+   "misses": [
+    "s04",
+    "r01",
+    "p07"
+   ]
+  },
+  "heldout/embedding": {
+   "hits": 16,
+   "total": 18,
+   "misses": [
+    "p02",
+    "b02"
+   ]
+  },
+  "heldout/hybrid": {
+   "hits": 15,
+   "total": 18,
+   "misses": [
+    "s04",
+    "r01",
+    "p07"
+   ]
+  }
+ }
+}
