@@ -27,6 +27,16 @@ def test_outline_gives_sections_with_pages_and_citations():
     assert doc.pages == 2 and len({c.id for c in doc.chunks}) == len(doc.chunks)
 
 
+def test_outline_listing_a_table_before_the_heading_that_precedes_it_in_the_text():
+    pdf = make_pdf(
+        [["1 Serial", "Serial text.", "2 Audio", "Audio text.", "Table 1. Serial features", "Row a", "Row b"]],
+        outline=[("1 Serial", 0), ("Table 1. Serial features", 0), ("2 Audio", 0)],
+    )
+    chunks = read_pdf(pdf, "m").chunks
+    assert [c.title for c in chunks] == ["1 Serial", "2 Audio", "Table 1. Serial features"]
+    assert chunks[1].text == "2 Audio\nAudio text."
+
+
 def test_heading_lines_are_used_when_there_is_no_outline():
     pdf = make_pdf(
         [

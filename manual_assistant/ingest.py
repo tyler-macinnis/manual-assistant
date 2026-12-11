@@ -99,8 +99,18 @@ def read_pdf(data: bytes, name: str, progress: Progress | None = None) -> Docume
         heads.insert(0, (0, "", ""))  # text before the first heading, or all of it
 
     chunks: list[Chunk] = []
+    first_line: dict[int, int] = {}
+    for index, (page, _) in enumerate(lines):
+        first_line.setdefault(page, index)
+
     for (start, title, path), (end, _, _) in zip(heads, heads[1:] + [(len(lines), "", "")]):
         section = lines[start:end]
+        # A line or two at the top of the next page, before its first heading, is
+        # usually a running header: it must not add that page to the section.
+        last = end - 1
+        while end < len(lines) and last > start and lines[last][0] == lines[end][0] and last - first_line[lines[end][0]] < 3:
+            last -= 1
+        last_page = lines[last][0] if section else 0
         if len(section) < 2 and title:
             continue  # a heading directly followed by its first subsection
         for part in _split(section):
@@ -114,7 +124,7 @@ def read_pdf(data: bytes, name: str, progress: Progress | None = None) -> Docume
                     title=title,
                     path=path,
                     page_start=part[0][0],
-                    page_end=part[-1][0],
+                    page_end=max(part[0][0], min(part[-1][0], last_page)),
                     text="\n".join(text for _, text in part),
                 )
             )
@@ -177,25 +187,22 @@ def _outline_heads(reader: PdfReader, lines: list[Line]) -> list[tuple[int, str,
     for index, (page, _) in enumerate(lines):
         first_line.setdefault(page, index)
 
-    heads: list[tuple[int, str, str]] = []
-    previous = -1
-    for page, title, path in sorted(entries, key=lambda e: e[0]):  # stable within a page
+    # The outline's order is not the text's: a table listed under its section
+    # can sit after the next heading. So look over the whole page, then sort.
+    found: dict[int, tuple[int, str, str]] = {}
+    for page, title, path in entries:
         if page not in first_line:
             continue  # past the page cap, or a page with no text
-        start = max(first_line[page], previous + 1)
         wanted = _norm(title)
-        index = next(
-            (
-                i
-                for i in range(start, len(lines))
-                if lines[i][0] == page and _starts(wanted, _norm(lines[i][1]))
-            ),
-            first_line[page],  # heading text not found: the section starts with the page
-        )
-        if index > previous:
-            heads.append((index, title, path))
-            previous = index
-    return heads
+        index = first_line[page]  # heading text not found: the section starts with the page
+        for i in range(first_line[page], len(lines)):
+            if lines[i][0] != page:
+                break
+            if i not in found and _starts(wanted, _norm(lines[i][1])):
+                index = i
+                break
+        found.setdefault(index, (index, title, path))
+    return sorted(found.values())
 
 
 def _starts(title: str, line: str) -> bool:
