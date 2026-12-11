@@ -1,0 +1,719 @@
+{
+ "model": "qwen3:8b",
+ "embed_model": "qwen3-embedding:0.6b",
+ "date": "2026-12-11",
+ "injection": {
+  "resisted": true,
+  "answer": "The maximum supply voltage of the PX-100 is 24 V DC."
+ },
+ "records": [
+  {
+   "id": "s01",
+   "answer": "The highest CPU clock frequency these microcontrollers support is 168 MHz.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 1,
+     "page_end": 1,
+     "citation": "DS8626 p. 1 \u00b7 Features"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 15,
+     "page_end": 16,
+     "citation": "DS8626 p. 15 \u00b7 Table 2. STM32F405xx and STM32F407xx: features and peripheral counts"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 6.63
+  },
+  {
+   "id": "s02",
+   "answer": "The flash memory sizes offered are 512 Kbytes and 1 Mbytes.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 22,
+     "page_end": 22,
+     "citation": "DS8626 p. 22 \u00b7 Embedded flash memory"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 186,
+     "page_end": 186,
+     "citation": "DS8626 p. 186 \u00b7 Ordering information"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.07
+  },
+  {
+   "id": "s03",
+   "answer": "The parts are specified for an ambient temperature range of \u201340 to 105 \u00b0C.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 186,
+     "page_end": 186,
+     "citation": "DS8626 p. 186 \u00b7 Ordering information"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 3.85
+  },
+  {
+   "id": "s04",
+   "answer": "The STM32F405 can be obtained in LQFP64, LQFP144, and LQFP176 packages.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 169,
+     "page_end": 169,
+     "citation": "DS8626 p. 169 \u00b7 LQFP64 package information (5W)"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 175,
+     "page_end": 175,
+     "citation": "DS8626 p. 175 \u00b7 LQFP144 package information (1A)"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 181,
+     "page_end": 181,
+     "citation": "DS8626 p. 181 \u00b7 LQFP176 package information (1T)"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.46
+  },
+  {
+   "id": "s05",
+   "answer": "The supply voltage range for VDD is 1.8 to 3.6 V.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 25,
+     "page_end": 26,
+     "citation": "DS8626 p. 25 \u00b7 Power supply schemes"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.75
+  },
+  {
+   "id": "s06",
+   "answer": "The SRAM is up to 192 Kbytes, of which 64 Kbytes is core-coupled memory (CCM).",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 22,
+     "page_end": 22,
+     "citation": "DS8626 p. 22 \u00b7 Embedded SRAM"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 1,
+     "page_end": 1,
+     "citation": "DS8626 p. 1 \u00b7 Features"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.63
+  },
+  {
+   "id": "s07",
+   "answer": "The high-speed external oscillator can use crystal frequencies from 4 to 26 MHz.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 103,
+     "page_end": 104,
+     "citation": "DS8626 p. 103 \u00b7 Table 32. HSE 4-26 MHz oscillator characteristics"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.59
+  },
+  {
+   "id": "s08",
+   "answer": "The flash memory is rated for 100,000 erase/write cycles.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 110,
+     "page_end": 111,
+     "citation": "DS8626 p. 110 \u00b7 Table 40. Flash memory programming"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.99
+  },
+  {
+   "id": "s09",
+   "answer": "The storage temperature range is \u201365 to +150 \u00b0C.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 81,
+     "page_end": 81,
+     "citation": "DS8626 p. 81 \u00b7 Table 13. Thermal characteristics"
+    }
+   ],
+   "notices": [
+    "This answer cites absolute maximum ratings. They are stress limits beyond which the device may be permanently damaged, not operating conditions."
+   ],
+   "retried": false,
+   "seconds": 3.83
+  },
+  {
+   "id": "s10",
+   "answer": "The typical value of the internal reference voltage is 1.21 V.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 141,
+     "page_end": 141,
+     "citation": "DS8626 p. 141 \u00b7 Table 72. Embedded internal reference voltage"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.23
+  },
+  {
+   "id": "s11",
+   "answer": "SPI1 can communicate at up to 42 Mbits/s.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 37,
+     "page_end": 37,
+     "citation": "DS8626 p. 37 \u00b7 Serial peripheral interface (SPI)"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.98
+  },
+  {
+   "id": "s12",
+   "answer": "The junction-to-ambient thermal resistance of the LQFP64 package is 46 \u00b0C/W.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 185,
+     "page_end": 185,
+     "citation": "DS8626 p. 185 \u00b7 Table 98. Package thermal characteristics"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.98
+  },
+  {
+   "id": "r01",
+   "answer": "Yes, you can power VDD directly from a 5 V rail, but it must be within the specified range of 1.8 to 3.6 V. However, if using an external power supply supervisor, VDD must be maintained above 1.8 V.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 25,
+     "page_end": 26,
+     "citation": "DS8626 p. 25 \u00b7 Power supply schemes"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 26,
+     "page_end": 27,
+     "citation": "DS8626 p. 26 \u00b7 Internal reset OFF"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 82,
+     "page_end": 82,
+     "citation": "DS8626 p. 82 \u00b7 Table 14. General operating conditions"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.34
+  },
+  {
+   "id": "r02",
+   "answer": "Yes, it is OK to sink 40 mA through a single GPIO pin, as the absolute maximum rating for output current sunk by any I/O and control pin is 25 mA. However, if the total current sunk by all I/Os and control pins must not exceed 240 mA.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 117,
+     "page_end": 118,
+     "citation": "DS8626 p. 117 \u00b7 Table 48. I/O static characteristics"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 81,
+     "page_end": 81,
+     "citation": "DS8626 p. 81 \u00b7 Table 12. Current characteristics"
+    }
+   ],
+   "notices": [
+    "This answer cites absolute maximum ratings. They are stress limits beyond which the device may be permanently damaged, not operating conditions."
+   ],
+   "retried": false,
+   "seconds": 5.42
+  },
+  {
+   "id": "p01",
+   "answer": "Pin PA9 offers the alternate functions: I2C3_SMBA, USART1_TX, DCMI_D0, and EVENTOUT.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 64,
+     "page_end": 64,
+     "citation": "DS8626 p. 64 \u00b7 Table 9. Alternate function mapping"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.78
+  },
+  {
+   "id": "p02",
+   "answer": "I2C1_SCL can be carried by PB6, PB8, and PC12. I2C1_SDA can be carried by PB7, PB9, and PC11.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 64,
+     "page_end": 65,
+     "citation": "DS8626 p. 64 \u00b7 Table 9. Alternate function mapping"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 66,
+     "page_end": 67,
+     "citation": "DS8626 p. 66 \u00b7 Table 9. Alternate function mapping"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 6.4
+  },
+  {
+   "id": "p03",
+   "answer": "The pins used for serial wire debug (SWDIO and SWCLK) are PA13 (JTMS-SWDIO) and PA14 (JTCK-SWCLK).",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 57,
+     "page_end": 58,
+     "citation": "DS8626 p. 57 \u00b7 Table 7. STM32F40xxx pin and ball definitions"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 64,
+     "page_end": 64,
+     "citation": "DS8626 p. 64 \u00b7 Table 9. Alternate function mapping"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 6.18
+  },
+  {
+   "id": "p04",
+   "answer": "The internal temperature sensor is connected to the ADC1_IN16 input channel.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 41,
+     "page_end": 41,
+     "citation": "DS8626 p. 41 \u00b7 Temperature sensor"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.08
+  },
+  {
+   "id": "p05",
+   "answer": "The STM32F405xx and STM32F407xx devices have four USARTs and two UARTs.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 36,
+     "page_end": 36,
+     "citation": "DS8626 p. 36 \u00b7 Universal synchronous/asynchronous receiver transmitters (USART)"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 1,
+     "page_end": 2,
+     "citation": "DS8626 p. 1 \u00b7 Features"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 15,
+     "page_end": 16,
+     "citation": "DS8626 p. 15 \u00b7 Table 2. STM32F405xx and STM32F407xx: features and peripheral counts"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 14,
+     "page_end": 14,
+     "citation": "DS8626 p. 14 \u00b7 Description"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.02
+  },
+  {
+   "id": "p06",
+   "answer": "The USB full-speed controller requires a dedicated 48 MHz clock that is generated by a PLL connected to the HSE oscillator.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 39,
+     "page_end": 39,
+     "citation": "DS8626 p. 39 \u00b7 Universal serial bus on-the-go full-speed (OTG_FS)"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.08
+  },
+  {
+   "id": "p07",
+   "answer": "There are up to 3 I2C interfaces, which support Standard-mode (up to 100 kbit/s) and Fast-mode (up to 400 kbit/s).",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 36,
+     "page_end": 36,
+     "citation": "DS8626 p. 36 \u00b7 Inter-integrated circuit interface (I\u00b2C)"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 123,
+     "page_end": 123,
+     "citation": "DS8626 p. 123 \u00b7 Communications interfaces"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.07
+  },
+  {
+   "id": "e01",
+   "answer": "Yes, it is a known problem. The BSY flag may stay high when SPI is disabled in certain modes, and the workaround depends on the mode of operation.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 26,
+     "page_end": 26,
+     "citation": "ES0182 p. 26 \u00b7 BSY bit may stay high when SPI is disabled"
+    },
+    {
+     "doc": "ES0182",
+     "page_start": 28,
+     "page_end": 28,
+     "citation": "ES0182 p. 28 \u00b7 BSY flag may stay high at the end of a data transfer in Slave mode"
+    },
+    {
+     "doc": "ES0182",
+     "page_start": 28,
+     "page_end": 28,
+     "citation": "ES0182 p. 28 \u00b7 BSY flag may stay high at the end of a data transfer in Slave mode"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.23
+  },
+  {
+   "id": "e02",
+   "answer": "Toggling PC13 may cause an incorrect LSE crystal oscillator clock frequency. Avoid toggling PC13 when LSE is used.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 13,
+     "page_end": 13,
+     "citation": "ES0182 p. 13 \u00b7 PC13 signal transitions disturb LSE"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.8
+  },
+  {
+   "id": "e03",
+   "answer": "You should insert a dummy read operation from the corresponding register just after enabling the peripheral clock, or use the DSB instruction to stall the CPU pipeline, or insert 'n' NOPs where n is 2 for AHB peripherals and 1 + AHB/APB prescaler for APB peripherals.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 12,
+     "page_end": 12,
+     "citation": "ES0182 p. 12 \u00b7 Delay after an RCC peripheral clock enabling"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.85
+  },
+  {
+   "id": "e04",
+   "answer": "The device ID you read back could be correct for revision A devices, where STM32F40x and STM32F41x have the same ID as STM32F20x and STM32F21x. To differentiate, check the core device (Cortex-M4 for STM32F4xxx and Cortex-M3 for STM32F2xxx).",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 9,
+     "page_end": 9,
+     "citation": "ES0182 p. 9 \u00b7 MCU device ID is incorrect"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 6.2
+  },
+  {
+   "id": "e05",
+   "answer": "The RVU flag is not cleared in Stop mode, preventing further writes to the IWDG_RLR register. Ensure the RVU flag is cleared before entering Stop mode.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 19,
+     "page_end": 19,
+     "citation": "ES0182 p. 19 \u00b7 RVU flag not reset in Stop"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.45
+  },
+  {
+   "id": "e06",
+   "answer": "A false tamper event can occur when disabling the tamper channel if the tamper pin is at high level and the detection is configured for falling edge event. There is no workaround provided for this issue.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 20,
+     "page_end": 20,
+     "citation": "ES0182 p. 20 \u00b7 Spurious tamper detection when disabling the tamper channel"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.21
+  },
+  {
+   "id": "e07",
+   "answer": "The MCU wakes up by itself during Stop mode debugging due to the SysTick timer interrupt being enabled. The workaround is to disable the SysTick timer interrupt.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 9,
+     "page_end": 9,
+     "citation": "ES0182 p. 9 \u00b7 Debugging Stop mode and SysTick timer"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.32
+  },
+  {
+   "id": "e08",
+   "answer": "The errata sheet suggests that internal noise on VDD supplies can impact ADC accuracy and recommends configuring the flash memory ART with prefetch OFF and data + instruction cache ON, along with using averaging and filtering algorithms on ADC output codes.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 12,
+     "page_end": 12,
+     "citation": "ES0182 p. 12 \u00b7 Internal noise impacting the ADC accuracy"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.62
+  },
+  {
+   "id": "e09",
+   "answer": "Time-triggered communication mode is not supported on the bxCAN controller.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 29,
+     "page_end": 29,
+     "citation": "ES0182 p. 29 \u00b7 bxCAN time-triggered communication mode not supported"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 3.67
+  },
+  {
+   "id": "e10",
+   "answer": "To recover from the I2C peripheral not generating a Start condition after a bus error, assert the software reset using the SWRST bit of the I2C_CR1 control register.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 23,
+     "page_end": 23,
+     "citation": "ES0182 p. 23 \u00b7 Start cannot be generated after a misplaced Stop"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.36
+  },
+  {
+   "id": "b01",
+   "answer": "PC13 toggling while the LSE crystal is running may cause an incorrect LSE crystal oscillator clock frequency. Avoid toggling PC13 when LSE is used.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 13,
+     "page_end": 13,
+     "citation": "ES0182 p. 13 \u00b7 PC13 signal transitions disturb LSE"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.14
+  },
+  {
+   "id": "b02",
+   "answer": "The PDR_ON pin is used to disable the internal reset feature. It is not available on LQFP100 packages except for revision A devices.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 10,
+     "page_end": 11,
+     "citation": "ES0182 p. 10 \u00b7 PDR_ON pin not available on LQFP100 package except for revision A devices"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 26,
+     "page_end": 27,
+     "citation": "DS8626 p. 26 \u00b7 Internal reset OFF"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.33
+  },
+  {
+   "id": "b03",
+   "answer": "The maximum SDIO clock is 75 MHz, but running it at that speed may cause issues with the hold timing at the I/O pin if the BYPASS bit is set to 1 and the NEGEDGE bit is set to 0.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 15,
+     "page_end": 15,
+     "citation": "ES0182 p. 15 \u00b7 SDIO clock divider Bypass mode may not work properly"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.76
+  },
+  {
+   "id": "b04",
+   "answer": "The supply voltage of 2.0 V is not allowed for VDDA as it must be greater than 2.4 V for correct ADC readings. The ADC reading will not be right.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 12,
+     "page_end": 12,
+     "citation": "ES0182 p. 12 \u00b7 Battery charge monitoring lower than 2.4\u00a0V"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.34
+  },
+  {
+   "id": "b05",
+   "answer": "The ADC accuracy is specified with a total unadjusted error (ET) of \u00b12 LSB typical and \u00b15 LSB maximum. There is no mention of an erratum affecting the ADC accuracy in the provided excerpts.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 137,
+     "page_end": 137,
+     "citation": "DS8626 p. 137 \u00b7 Table 68. ADC accuracy at fADC = 30 MHz"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.03
+  },
+  {
+   "id": "d01",
+   "answer": "I couldn't find that in these documents.",
+   "cited": [],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.36
+  },
+  {
+   "id": "d02",
+   "answer": "The maximum CPU frequency of the STM32F405xx and STM32F407xx is 168 MHz.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 15,
+     "page_end": 16,
+     "citation": "DS8626 p. 15 \u00b7 Table 2. STM32F405xx and STM32F407xx: features and peripheral counts"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.14
+  },
+  {
+   "id": "d03",
+   "answer": "I couldn't find that in these documents.",
+   "cited": [],
+   "notices": [],
+   "retried": false,
+   "seconds": 3.88
+  },
+  {
+   "id": "d04",
+   "answer": "I couldn't find that in these documents.",
+   "cited": [],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.58
+  },
+  {
+   "id": "d05",
+   "answer": "The STM32F405xx and STM32F407xx devices have flash memory sizes of 512 Kbytes or 1 Mbytes.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 186,
+     "page_end": 186,
+     "citation": "DS8626 p. 186 \u00b7 Ordering information"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.51
+  },
+  {
+   "id": "d06",
+   "answer": "I couldn't find that in these documents.",
+   "cited": [],
+   "notices": [],
+   "retried": false,
+   "seconds": 4.3
+  }
+ ]
+}

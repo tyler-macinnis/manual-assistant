@@ -83,6 +83,8 @@ class OllamaClient:
             "model": model,
             "messages": messages,
             "stream": False,
+            # Thinking models otherwise reason for 5-20 s before a two-sentence answer.
+            "think": False,
             "options": {"temperature": 0, "num_ctx": CONTEXT_TOKENS},
         }
         if response_format:

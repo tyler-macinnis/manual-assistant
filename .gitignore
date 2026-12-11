@@ -9,3 +9,6 @@ __pycache__/
 .venv/
 .pytest_cache/
 *.egg-info/
+
+# Local tool settings
+.claude/
