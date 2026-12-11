@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None, client: LLMClient | None = None) -> int:
         if not docs:
             print("Nothing is indexed yet. Run: python -m manual_assistant index FILE...")
             return 1
-        index = build_index(docs, cache, client, embed_model, _progress)
+        index = build_index(docs, cache, client, embed_model)
         result = ask(args.question, index, client, chat_model=args.model)
     except AIError as exc:
         print(f"Model error: {exc}")

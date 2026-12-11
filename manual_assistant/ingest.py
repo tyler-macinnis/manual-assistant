@@ -23,7 +23,7 @@ CHUNKER_VERSION = 1  # bump when chunking changes, so cached chunks are rebuilt
 
 # "5.3.2 Operating conditions", but not a sentence or a contents line with a page number.
 HEADING = re.compile(r"^\d+(\.\d+){0,3}\s+[A-Z][^.]{2,70}(?<!\d)$")
-CONTENTS_LINE = re.compile(r"\.{5,}\s*\d+$")  # "2.1 Core ........ 5"
+CONTENTS_LINE = re.compile(r"(\.\s?){5,}\s*\d+$")  # "2.1 Core ........ 5"
 
 Line = tuple[int, str]  # (1-based page number, text)
 Progress = Callable[[int, int], None]

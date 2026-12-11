@@ -8,7 +8,7 @@ from .pdfgen import make_pdf
 
 def test_index_then_ask(tmp_path, capsys):
     pdf = tmp_path / "widget manual.pdf"
-    pdf.write_bytes(make_pdf([["1 Ratings", "The widget runs at up to 12 volts."]]))
+    pdf.write_bytes(make_pdf([["1 Ratings", "The widget runs at up to 12 volts."]], outline=[("1 Ratings", 0)]))
     scan = tmp_path / "scan.pdf"
     scan.write_bytes(make_pdf([[]]))
     db = ["--db", str(tmp_path / "i.sqlite"), "--embed-model", "fake-embed"]
