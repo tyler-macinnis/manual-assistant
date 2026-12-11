@@ -8,10 +8,8 @@ if not exist .venv\Scripts\python.exe (
     .venv\Scripts\python -m pip install -e ".[ui]" || goto :fail
 )
 
-rem Headless skips Streamlit's first-run email prompt, so open the browser here
-rem once the server has had a moment to start.
-start "" /b cmd /c "timeout /t 5 >nul & start http://localhost:8501"
-.venv\Scripts\python -m streamlit run app.py --server.headless true --server.port 8501 --browser.gatherUsageStats false
+rem Streamlit opens the browser itself and picks the next free port if 8501 is taken.
+.venv\Scripts\python -m streamlit run app.py --browser.gatherUsageStats false
 goto :eof
 
 :fail
