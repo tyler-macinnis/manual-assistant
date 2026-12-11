@@ -20,6 +20,7 @@ from .ingest import CHUNKER_VERSION, Chunk, Document, Progress, read_pdf
 DEFAULT_DB = Path("data") / "index.sqlite"
 TOP_K = 5
 RANK_DEPTH = 50  # how far down each ranking the fusion looks
+SURE_HITS = 2  # each search's top hits always reach the answer step
 RRF_K = 60  # the constant from the reciprocal rank fusion paper
 BM25_K1, BM25_B = 1.5, 0.75
 IDENTIFIER_BOOST = 2.0  # weight of a part number, pin or peripheral name in the query
@@ -97,7 +98,13 @@ class Index:
         if mode == "embedding":
             ranked = self._by_embedding(query)
         elif mode == "hybrid" and self.vectors is not None:
-            ranked = _fuse([self._by_keyword(query), self._by_embedding(query)])
+            rankings = [self._by_keyword(query), self._by_embedding(query)]
+            fused = _fuse(rankings)
+            # A chunk one search is sure of keeps its place even when the other
+            # search ranks it low; fusion alone would let that veto it.
+            sure = {i for ranking in rankings for i in ranking[:SURE_HITS]}
+            rest = [i for i in fused if i not in sure][: max(0, k - len(sure))]
+            ranked = [i for i in fused if i in sure or i in rest]
         else:
             ranked = self._by_keyword(query)
         return [self.chunks[i] for i in ranked[:k]]

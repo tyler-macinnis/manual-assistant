@@ -99,3 +99,12 @@ def test_embedding_models_get_their_task_prefixes():
     build_index([doc], cache, client, "nomic-embed-text").search("hello", mode="embedding")
     assert client.embed_calls[0][0].startswith("search_document: ")
     assert client.embed_calls[1] == ["search_query: hello"]
+
+
+def test_hybrid_keeps_a_chunk_only_one_search_is_sure_of():
+    # Chunk 0 is the embedding search's best hit but shares no words with the query.
+    chunks = [chunk(0, "alpha"), *[chunk(i, f"voltage rail filler {i} " + "voltage " * i) for i in range(1, 9)]]
+    vectors = [[1.0, 0.0]] + [[0.0, 1.0]] * 8
+    index = Index(chunks, vectors, lambda q: [1.0, 0.0])
+    assert "d:0" in [c.id for c in index.search("voltage rail", k=5)]
+    assert len(index.search("voltage rail", k=5)) == 5

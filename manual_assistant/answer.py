@@ -30,8 +30,9 @@ list. Excerpts about a different part number, or that only mention the topic, \
 do not answer it.
 4. Give the value with its unit and conditions. If the question describes a \
 problem, give the cause and the workaround the excerpts state.
-5. If what the user wants to do would exceed a limit in the excerpts, such as \
-an absolute maximum rating, say so plainly and cite the limit.
+5. If the user asks whether something is allowed, safe or OK, look for an \
+absolute maximum rating among the excerpts first. If what they want to do \
+would exceed it, say no, give the rating's value, and cite that excerpt.
 
 Reply with this JSON object and nothing else:
 {"answer": "<one to three sentences>", "chunk_ids": ["<id>", ...]}
