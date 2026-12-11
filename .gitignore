@@ -1,0 +1,11 @@
+# ST's PDFs, uploads and the index cache: never committed
+data/
+
+# Secrets
+.env
+
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/

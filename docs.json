@@ -1,0 +1,16 @@
+[
+  {
+    "name": "DS8626",
+    "title": "STM32F405xx/407xx datasheet",
+    "url": "https://www.st.com/resource/en/datasheet/stm32f405rg.pdf",
+    "revision": "12",
+    "sha256": "1f41b4fa49a9960215ebb76cd0a75f20241db82eed60d308345a80463caeed22"
+  },
+  {
+    "name": "ES0182",
+    "title": "STM32F405/407xx and STM32F415/417xx device errata",
+    "url": "https://www.st.com/resource/en/errata_sheet/es0182-stm32f405407xx-and-stm32f415417xx-device-errata-stmicroelectronics.pdf",
+    "revision": "19",
+    "sha256": "1d3da0f99b85013548d17df07919516bf862f8f38cbd1a61f08e75abb8e4c54f"
+  }
+]
