@@ -65,6 +65,8 @@ def main(argv: list[str] | None = None, client: LLMClient | None = None) -> int:
         if not docs:
             print("Nothing is indexed yet. Run: python -m manual_assistant index FILE...")
             return 1
+        # The cache also holds PDFs once loaded in the app: say what is searched.
+        print("Searching: " + ", ".join(d.name for d in docs) + "\n")
         index = build_index(docs, cache, client, embed_model)
         result = ask(args.question, index, client, chat_model=args.model)
     except AIError as exc:

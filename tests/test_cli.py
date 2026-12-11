@@ -21,4 +21,5 @@ def test_index_then_ask(tmp_path, capsys):
 
     assert main([*db, "ask", "How many volts?"], client) == 0
     out = capsys.readouterr().out
+    assert "Searching: widget_manual\n" in out
     assert "12 volts." in out and "[widget_manual p. 1 · Ratings]" in out

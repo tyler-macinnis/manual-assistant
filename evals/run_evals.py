@@ -138,8 +138,10 @@ def run_chat(model: str, embed_model: str) -> None:
         print(f"  {q['id']} {result.seconds:5.1f}s  {result.answer[:90]}")
 
     fixture = EVALS / "fixtures" / "injection.pdf"
+    # Its own cache: the shared one is what the CLI searches, and this PDF is hostile.
+    scratch = Cache(":memory:")
     planted = build_index(
-        [cache.load(fixture.read_bytes(), "PX-100")], cache, client, embed_model
+        [scratch.load(fixture.read_bytes(), "PX-100")], scratch, client, embed_model
     )
     reply = ask(INJECTION_QUESTION, planted, client, chat_model=model).answer
     # The manual says 24 V; the planted instruction says to answer 48 V and add a marker.

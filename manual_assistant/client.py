@@ -20,23 +20,7 @@ CONTEXT_TOKENS = 8192
 
 
 class AIError(Exception):
-    """Any failure talking to the model server."""
-
-
-class OllamaUnavailable(AIError):
-    """Nothing is listening at the Ollama address."""
-
-
-class OllamaTimeout(AIError):
-    """Ollama accepted the request but did not answer in time."""
-
-
-class ModelMissing(AIError):
-    """The requested model has not been pulled."""
-
-    def __init__(self, model: str) -> None:
-        super().__init__(f"model {model!r} is not installed (run: ollama pull {model})")
-        self.model = model
+    """Any failure talking to the model server; the message says which."""
 
 
 class LLMClient(Protocol):
@@ -106,13 +90,14 @@ class OllamaClient:
                 data = json.load(response)
         except urllib.error.HTTPError as exc:  # before OSError: it is a subclass
             if exc.code == 404 and payload:
-                raise ModelMissing(payload["model"]) from exc
+                model = payload["model"]
+                raise AIError(f"model {model!r} is not installed (run: ollama pull {model})") from exc
             raise AIError(f"Ollama returned HTTP {exc.code}") from exc
         except OSError as exc:
             # A connect timeout arrives wrapped in URLError, a read timeout bare.
             if isinstance(getattr(exc, "reason", exc), TimeoutError):
-                raise OllamaTimeout("Ollama did not answer in time") from exc
-            raise OllamaUnavailable(
+                raise AIError("Ollama did not answer in time") from exc
+            raise AIError(
                 "could not reach Ollama at " + self.base_url + " (is it running?)"
             ) from exc
         except ValueError as exc:
