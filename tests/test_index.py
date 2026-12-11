@@ -57,6 +57,10 @@ def test_embedding_and_hybrid_search_use_the_vectors():
         Index(doc.chunks).search("x", mode="embedding")
 
 
+def test_plural_matches_singular():
+    assert Index(CHUNKS).search("storage temperatures and ranges", mode="keyword")[0].id == "d:4"
+
+
 def test_fusion_rewards_agreement_between_rankings():
     assert _fuse([[1, 2, 3], [3, 2, 1], [2]])[0] == 2
 

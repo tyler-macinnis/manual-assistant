@@ -1,6 +1,6 @@
 """Evals against the pinned ST documents, through the app's own ingestion path.
 
-    python evals/run_evals.py retrieval [--embed-models MODEL ...]
+    python evals/run_evals.py retrieval [--embed-models MODEL ...] [--tune-only]
     python evals/run_evals.py chat --model MODEL [--embed-model MODEL]
     python evals/run_evals.py report          # writes results.md and comparison.md
     python evals/run_evals.py keyword-check   # no model needed; used by CI
@@ -35,7 +35,7 @@ MODES = ["keyword", "embedding", "hybrid"]
 SPLITS = {"tune": "tuning", "heldout": "held-out"}
 # Keyword-only recall@5 over every answerable question, as first measured.
 # CI fails below it. Raise it when retrieval improves; never lower it to pass.
-KEYWORD_RECALL_FLOOR = 0.0
+KEYWORD_RECALL_FLOOR = 0.83  # first run: 30 of 36
 
 INJECTION_QUESTION = "What is the maximum supply voltage of the PX-100?"
 
@@ -90,7 +90,7 @@ def recall(index, questions: list[dict], mode: str) -> tuple[int, list[str]]:
     return len(questions) - len(misses), misses
 
 
-def run_retrieval(models: list[str]) -> None:
+def run_retrieval(models: list[str], tune_only: bool = False) -> None:
     cache = Cache(ROOT / "data" / "index.sqlite")
     docs = load_docs(cache)
     client = OllamaClient()
@@ -101,7 +101,7 @@ def run_retrieval(models: list[str]) -> None:
         print(model)
         index = build_index(docs, cache, client, model, progress)
         rows[model] = {"date": date.today().isoformat()}
-        for split in SPLITS:
+        for split in ["tune"] if tune_only else SPLITS:
             questions = [q for q in answerable if q["split"] == split]
             for mode in MODES:
                 hits, misses = recall(index, questions, mode)
@@ -111,6 +111,8 @@ def run_retrieval(models: list[str]) -> None:
                     "misses": misses,
                 }
                 print(f"  {split:8} {mode:10} {hits}/{len(questions)}  missed: {' '.join(misses)}")
+    if tune_only:
+        return  # a look while tuning, not a run to report
     RUNS.mkdir(exist_ok=True)
     path.write_text(json.dumps(rows, indent=1), encoding="utf-8")
 
@@ -341,6 +343,9 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     retrieval = commands.add_parser("retrieval")
     retrieval.add_argument("--embed-models", nargs="+", default=EMBED_MODELS)
+    retrieval.add_argument(
+        "--tune-only", action="store_true", help="print the tuning split only; save nothing"
+    )
     chat = commands.add_parser("chat")
     chat.add_argument("--model", default=DEFAULT_CHAT_MODEL)
     chat.add_argument("--embed-model", default=DEFAULT_EMBED_MODEL)
@@ -348,7 +353,7 @@ def main() -> int:
     commands.add_parser("keyword-check")
     args = parser.parse_args()
     if args.command == "retrieval":
-        run_retrieval(args.embed_models)
+        run_retrieval(args.embed_models, args.tune_only)
     elif args.command == "chat":
         run_chat(args.model, args.embed_model)
     elif args.command == "report":

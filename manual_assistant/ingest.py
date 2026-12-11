@@ -20,7 +20,7 @@ CHUNK_CHARS = 1500  # target size when a section has to be split
 WHOLE_CHARS = 2400  # a section (often a table) up to this size stays in one chunk
 OVERLAP_LINES = 2
 MIN_HEADINGS = 3  # fewer heading-like lines than this is not a structure
-CHUNKER_VERSION = 1  # bump when chunking changes, so cached chunks are rebuilt
+CHUNKER_VERSION = 2  # bump when chunking changes, so cached chunks are rebuilt
 
 # "5.3.2 Operating conditions", but not a sentence or a contents line with a page number.
 HEADING = re.compile(r"^\d+(\.\d+){0,3}\s+[A-Z][^.]{2,70}(?<!\d)$")
@@ -113,6 +113,8 @@ def read_pdf(data: bytes, name: str, progress: Progress | None = None) -> Docume
         last_page = lines[last][0] if section else 0
         if len(section) < 2 and title:
             continue  # a heading directly followed by its first subsection
+        if "revision history" in path.lower():
+            continue  # it names every section that ever changed, so it matches every search
         for part in _split(section):
             # A contents page repeats every heading, so it would match every search.
             if sum(bool(CONTENTS_LINE.search(text)) for _, text in part) * 2 >= len(part):

@@ -9,7 +9,7 @@ from typing import Any, Protocol
 
 OLLAMA_URL = "http://localhost:11434"
 # Chosen by the evals on the tuning split; see "Models" in the README.
-DEFAULT_EMBED_MODEL = "nomic-embed-text"
+DEFAULT_EMBED_MODEL = "qwen3-embedding:0.6b"
 DEFAULT_CHAT_MODEL = "qwen2.5:7b"
 
 LIST_TIMEOUT = 5.0

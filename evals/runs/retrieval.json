@@ -5,9 +5,9 @@
    "hits": 14,
    "total": 18,
    "misses": [
-    "s03",
-    "s05",
+    "s01",
     "r02",
+    "b01",
     "b03"
    ]
   },
@@ -23,22 +23,20 @@
    ]
   },
   "tune/hybrid": {
-   "hits": 14,
+   "hits": 15,
    "total": 18,
    "misses": [
-    "s03",
     "r02",
     "b01",
     "b03"
    ]
   },
   "heldout/keyword": {
-   "hits": 15,
+   "hits": 16,
    "total": 18,
    "misses": [
     "s04",
-    "r01",
-    "p07"
+    "r01"
    ]
   },
   "heldout/embedding": {
@@ -50,12 +48,109 @@
    ]
   },
   "heldout/hybrid": {
-   "hits": 15,
+   "hits": 17,
+   "total": 18,
+   "misses": [
+    "s04"
+   ]
+  }
+ },
+ "qwen3-embedding:0.6b": {
+  "date": "2026-12-11",
+  "tune/keyword": {
+   "hits": 14,
+   "total": 18,
+   "misses": [
+    "s01",
+    "r02",
+    "b01",
+    "b03"
+   ]
+  },
+  "tune/embedding": {
+   "hits": 16,
+   "total": 18,
+   "misses": [
+    "r02",
+    "b01"
+   ]
+  },
+  "tune/hybrid": {
+   "hits": 17,
+   "total": 18,
+   "misses": [
+    "b03"
+   ]
+  },
+  "heldout/keyword": {
+   "hits": 16,
    "total": 18,
    "misses": [
     "s04",
-    "r01",
-    "p07"
+    "r01"
+   ]
+  },
+  "heldout/embedding": {
+   "hits": 18,
+   "total": 18,
+   "misses": []
+  },
+  "heldout/hybrid": {
+   "hits": 16,
+   "total": 18,
+   "misses": [
+    "s04",
+    "r01"
+   ]
+  }
+ },
+ "embeddinggemma": {
+  "date": "2026-12-11",
+  "tune/keyword": {
+   "hits": 14,
+   "total": 18,
+   "misses": [
+    "s01",
+    "r02",
+    "b01",
+    "b03"
+   ]
+  },
+  "tune/embedding": {
+   "hits": 16,
+   "total": 18,
+   "misses": [
+    "r02",
+    "b01"
+   ]
+  },
+  "tune/hybrid": {
+   "hits": 16,
+   "total": 18,
+   "misses": [
+    "r02",
+    "b03"
+   ]
+  },
+  "heldout/keyword": {
+   "hits": 16,
+   "total": 18,
+   "misses": [
+    "s04",
+    "r01"
+   ]
+  },
+  "heldout/embedding": {
+   "hits": 18,
+   "total": 18,
+   "misses": []
+  },
+  "heldout/hybrid": {
+   "hits": 16,
+   "total": 18,
+   "misses": [
+    "s04",
+    "r01"
    ]
   }
  }

@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install pypdf pytest
+      - run: pytest
+
+  # Downloads the pinned ST documents (never committed) and verifies their hashes.
+  st-docs:
+    runs-on: ubuntu-latest
+    outputs:
+      available: ${{ steps.fetch.outputs.available }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pypdf
+      - uses: actions/cache@v4
+        with:
+          path: data/docs
+          key: st-docs-${{ hashFiles('docs.json') }}
+      - id: fetch
+        run: |
+          code=0
+          python scripts/fetch_docs.py || code=$?
+          if [ "$code" = "3" ]; then
+            echo "::warning::st.com could not be reached, so the retrieval check is skipped"
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          elif [ "$code" = "0" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            exit "$code"  # a document differs from its pin: that is a real failure
+          fi
+
+  # Shows as "skipped" when st.com was unreachable, instead of failing.
+  retrieval-check:
+    needs: st-docs
+    if: needs.st-docs.outputs.available == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pypdf
+      - uses: actions/cache@v4
+        with:
+          path: data/docs
+          key: st-docs-${{ hashFiles('docs.json') }}
+      - run: python scripts/fetch_docs.py  # from the cache; verifies the hashes again
+      - run: python evals/run_evals.py keyword-check

@@ -1,0 +1,113 @@
+"""Streamlit UI. Run: streamlit run app.py"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import streamlit as st
+
+from manual_assistant.answer import ask, excerpt
+from manual_assistant.client import (
+    DEFAULT_CHAT_MODEL,
+    DEFAULT_EMBED_MODEL,
+    AIError,
+    OllamaClient,
+)
+from manual_assistant.index import Cache, build_index
+from manual_assistant.ingest import NoTextLayer, doc_name
+
+ST_DOCS = Path(__file__).parent / "data" / "docs"
+
+st.set_page_config(page_title="Manual assistant", page_icon="📄")
+st.title("Manual assistant")
+st.caption(
+    "Answers only from the PDFs you load, cites the document and page, and says so "
+    "when they don't cover the question. Check anything safety-related against the page."
+)
+
+client = OllamaClient()
+try:
+    models = client.list_models()
+except AIError as exc:
+    st.error(f"{exc}. Start Ollama, then reload this page.")
+    st.stop()
+
+
+def pick(label: str, options: list[str], default: str) -> str:
+    if not options:
+        st.sidebar.error(f"No {label.lower()} installed. Run: ollama pull {default}")
+        st.stop()
+    match = next((i for i, name in enumerate(options) if name.startswith(default)), 0)
+    return st.sidebar.selectbox(label, options, index=match)
+
+
+chat_model = pick("Chat model", [m for m in models if "embed" not in m], DEFAULT_CHAT_MODEL)
+embed_model = pick("Embedding model", [m for m in models if "embed" in m], DEFAULT_EMBED_MODEL)
+
+files: dict[str, bytes] = st.session_state.setdefault("files", {})
+st.sidebar.divider()
+if st.sidebar.button("Load the ST documents", help="DS8626 and ES0182, fetched by scripts/fetch_docs.py"):
+    found = sorted(ST_DOCS.glob("*.pdf"))
+    if not found:
+        st.sidebar.warning("None found. Run: python scripts/fetch_docs.py")
+    for path in found:
+        files[path.stem] = path.read_bytes()
+for upload in st.sidebar.file_uploader("Or upload PDFs", type="pdf", accept_multiple_files=True) or []:
+    files[doc_name(upload.name)] = upload.getvalue()
+if files and st.sidebar.button("Clear documents"):
+    files.clear()
+    st.rerun()
+
+if not files:
+    st.info("Load the ST documents or upload PDFs from the sidebar to begin.")
+    st.stop()
+
+# Reading and embedding are cached by file hash, so this is quick after the first time.
+cache = Cache()
+docs = []
+bar = st.progress(0.0, text="Indexing")
+for name, data in list(files.items()):
+    try:
+        docs.append(
+            cache.load(data, name, lambda d, t, n=name: bar.progress(d / t, text=f"Reading {n}: page {d} of {t}"))
+        )
+    except (NoTextLayer, ValueError) as exc:
+        st.error(str(exc))
+        del files[name]
+try:
+    index = build_index(
+        docs, cache, client, embed_model,
+        lambda n, d, t: bar.progress(d / max(t, 1), text=f"Embedding {n}: chunk {d} of {t}"),
+    )
+except AIError as exc:
+    st.error(f"Indexing failed: {exc}")
+    st.stop()
+bar.empty()
+
+for doc in docs:
+    st.sidebar.write(f"**{doc.name}**: {doc.pages} pages, {len(doc.chunks)} chunks")
+    for warning in doc.warnings:
+        st.sidebar.warning(warning)
+if not docs:
+    st.stop()
+
+question = st.chat_input("Ask about the loaded documents")
+if question:
+    st.chat_message("user").write(question)
+    with st.chat_message("assistant"):
+        try:
+            with st.spinner(f"Asking {chat_model}"):
+                result = ask(question, index, client, chat_model=chat_model)
+        except AIError as exc:
+            st.error(str(exc))
+            st.stop()
+        st.write(result.answer)
+        for notice in result.notices:
+            st.warning(notice, icon="⚠️")
+        for chunk in result.citations:
+            with st.expander(chunk.citation, expanded=True):
+                st.text(excerpt(chunk, result.answer))
+        st.caption(f"{result.seconds:.1f} s" + (" · needed a retry" if result.retried else ""))
+        with st.expander("What was retrieved"):
+            for chunk in result.retrieved:
+                st.write(chunk.citation)

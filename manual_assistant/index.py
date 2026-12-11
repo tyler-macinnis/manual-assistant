@@ -22,6 +22,7 @@ TOP_K = 5
 RANK_DEPTH = 50  # how far down each ranking the fusion looks
 RRF_K = 60  # the constant from the reciprocal rank fusion paper
 BM25_K1, BM25_B = 1.5, 0.75
+IDENTIFIER_BOOST = 2.0  # weight of a part number, pin or peripheral name in the query
 EMBED_BATCH = 16
 
 TOKEN = re.compile(r"[a-z0-9]+")
@@ -54,7 +55,12 @@ def prefixes(model: str) -> tuple[str, str]:
 
 
 def tokenize(text: str) -> list[str]:
-    return [t for t in TOKEN.findall(text.lower()) if t not in STOPWORDS]
+    """Lowercase words without stopwords; a plural matches its singular."""
+    return [
+        t[:-1] if len(t) > 3 and t.endswith("s") and not t.endswith("ss") else t
+        for t in TOKEN.findall(text.lower())
+        if t not in STOPWORDS
+    ]
 
 
 def _unit(vector: Sequence[float]) -> array:
@@ -89,42 +95,31 @@ class Index:
     def search(self, query: str, k: int = TOP_K, mode: str = "hybrid") -> list[Chunk]:
         """The k best chunks. mode is "keyword", "embedding" or "hybrid"."""
         if mode == "embedding":
-            ranked = self._by_embedding(query)[:k]
+            ranked = self._by_embedding(query)
+        elif mode == "hybrid" and self.vectors is not None:
+            ranked = _fuse([self._by_keyword(query), self._by_embedding(query)])
         else:
-            keyword = self._by_keyword(query)
-            rankings = [keyword, self._by_exact_match(query, keyword)]
-            if mode == "hybrid" and self.vectors is not None:
-                rankings.append(self._by_embedding(query))
-            ranked = _fuse(rankings)[:k]
-        return [self.chunks[i] for i in ranked]
+            ranked = self._by_keyword(query)
+        return [self.chunks[i] for i in ranked[:k]]
 
     def _by_keyword(self, query: str) -> list[int]:
-        """BM25."""
+        """BM25, with the query's identifiers counting for more.
+
+        The boost lifts a chunk that names "PA9" above ones that are merely
+        about pins. Text is split at punctuation, so PA9 also matches inside
+        "USART1_TX/PA9".
+        """
+        identifiers = {t for name in IDENTIFIER.findall(query) for t in tokenize(name)}
         scores: dict[int, float] = defaultdict(float)
         for term in set(tokenize(query)):
             postings = self._postings.get(term, [])
             idf = math.log(1 + (len(self.chunks) - len(postings) + 0.5) / (len(postings) + 0.5))
+            if term in identifiers:
+                idf *= IDENTIFIER_BOOST
             for i, tf in postings:
                 norm = BM25_K1 * (1 - BM25_B + BM25_B * self._lengths[i] / self._average)
                 scores[i] += idf * tf * (BM25_K1 + 1) / (tf + norm)
         return sorted(scores, key=lambda i: (-scores[i], i))[:RANK_DEPTH]
-
-    def _by_exact_match(self, query: str, keyword: list[int]) -> list[int]:
-        """Chunks naming the identifiers in the query, most identifiers first.
-
-        Fused in as its own ranking, this lifts a chunk that names "PA9" above
-        ones that are merely about pins.
-        """
-        patterns = [
-            re.compile(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", re.I)
-            for name in set(IDENTIFIER.findall(query))
-        ]
-        if not patterns:
-            return []
-        hits = {i: sum(bool(p.search(text)) for p in patterns) for i, text in enumerate(self._text)}
-        position = {i: rank for rank, i in enumerate(keyword)}
-        matched = [i for i, n in hits.items() if n]
-        return sorted(matched, key=lambda i: (-hits[i], position.get(i, RANK_DEPTH), i))[:RANK_DEPTH]
 
     def _by_embedding(self, query: str) -> list[int]:
         if self.vectors is None or self.embed_query is None:
