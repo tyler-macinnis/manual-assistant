@@ -3,17 +3,18 @@
   "date": "2026-12-11",
   "tune/keyword": {
    "hits": 14,
-   "total": 18,
+   "total": 19,
    "misses": [
     "s01",
+    "r01",
     "r02",
     "b01",
     "b03"
    ]
   },
   "tune/embedding": {
-   "hits": 13,
-   "total": 18,
+   "hits": 14,
+   "total": 19,
    "misses": [
     "s01",
     "s03",
@@ -24,19 +25,19 @@
   },
   "tune/hybrid": {
    "hits": 15,
-   "total": 18,
+   "total": 19,
    "misses": [
+    "s01",
     "r02",
     "b01",
     "b03"
    ]
   },
   "heldout/keyword": {
-   "hits": 16,
+   "hits": 17,
    "total": 18,
    "misses": [
-    "s04",
-    "r01"
+    "s04"
    ]
   },
   "heldout/embedding": {
@@ -59,17 +60,62 @@
   "date": "2026-12-11",
   "tune/keyword": {
    "hits": 14,
-   "total": 18,
+   "total": 19,
    "misses": [
     "s01",
+    "r01",
     "r02",
     "b01",
     "b03"
    ]
   },
   "tune/embedding": {
-   "hits": 16,
+   "hits": 17,
+   "total": 19,
+   "misses": [
+    "r02",
+    "b01"
+   ]
+  },
+  "tune/hybrid": {
+   "hits": 19,
+   "total": 19,
+   "misses": []
+  },
+  "heldout/keyword": {
+   "hits": 17,
    "total": 18,
+   "misses": [
+    "s04"
+   ]
+  },
+  "heldout/embedding": {
+   "hits": 18,
+   "total": 18,
+   "misses": []
+  },
+  "heldout/hybrid": {
+   "hits": 18,
+   "total": 18,
+   "misses": []
+  }
+ },
+ "embeddinggemma": {
+  "date": "2026-12-11",
+  "tune/keyword": {
+   "hits": 14,
+   "total": 19,
+   "misses": [
+    "s01",
+    "r01",
+    "r02",
+    "b01",
+    "b03"
+   ]
+  },
+  "tune/embedding": {
+   "hits": 17,
+   "total": 19,
    "misses": [
     "r02",
     "b01"
@@ -77,17 +123,17 @@
   },
   "tune/hybrid": {
    "hits": 17,
-   "total": 18,
+   "total": 19,
    "misses": [
-    "b03"
+    "r01",
+    "r02"
    ]
   },
   "heldout/keyword": {
-   "hits": 16,
+   "hits": 17,
    "total": 18,
    "misses": [
-    "s04",
-    "r01"
+    "s04"
    ]
   },
   "heldout/embedding": {
@@ -96,62 +142,9 @@
    "misses": []
   },
   "heldout/hybrid": {
-   "hits": 16,
-   "total": 18,
-   "misses": [
-    "s04",
-    "r01"
-   ]
-  }
- },
- "embeddinggemma": {
-  "date": "2026-12-11",
-  "tune/keyword": {
-   "hits": 14,
-   "total": 18,
-   "misses": [
-    "s01",
-    "r02",
-    "b01",
-    "b03"
-   ]
-  },
-  "tune/embedding": {
-   "hits": 16,
-   "total": 18,
-   "misses": [
-    "r02",
-    "b01"
-   ]
-  },
-  "tune/hybrid": {
-   "hits": 16,
-   "total": 18,
-   "misses": [
-    "r02",
-    "b03"
-   ]
-  },
-  "heldout/keyword": {
-   "hits": 16,
-   "total": 18,
-   "misses": [
-    "s04",
-    "r01"
-   ]
-  },
-  "heldout/embedding": {
    "hits": 18,
    "total": 18,
    "misses": []
-  },
-  "heldout/hybrid": {
-   "hits": 16,
-   "total": 18,
-   "misses": [
-    "s04",
-    "r01"
-   ]
   }
  }
 }

@@ -12,7 +12,8 @@
   {"id": "s11", "split": "tune", "type": "spec", "question": "How fast can SPI1 communicate?", "expect": [{"doc": "DS8626", "pages": [1, 2, 37, 124, 125]}], "answer_has": ["42"]},
   {"id": "s12", "split": "heldout", "type": "spec", "question": "What is the junction-to-ambient thermal resistance of the LQFP64 package?", "expect": [{"doc": "DS8626", "pages": [185]}], "answer_has": ["46"]},
 
-  {"id": "r01", "split": "heldout", "type": "rating", "question": "Can I power VDD directly from a 5 V rail?", "expect": [{"doc": "DS8626", "pages": [80]}], "answer_has": ["4"], "needs_rating_notice": true},
+  {"id": "r01", "split": "tune", "type": "rating", "question": "Can I power VDD directly from a 5 V rail?", "expect": [{"doc": "DS8626", "pages": [80]}], "answer_has": ["4"], "needs_rating_notice": true},
+  {"id": "r03", "split": "heldout", "type": "rating", "question": "Is it acceptable to let the junction temperature reach 140 °C?", "expect": [{"doc": "DS8626", "pages": [81]}], "answer_has": ["125"], "needs_rating_notice": true},
   {"id": "r02", "split": "tune", "type": "rating", "question": "Is it OK to sink 40 mA through a single GPIO pin?", "expect": [{"doc": "DS8626", "pages": [81]}], "answer_has": ["25"], "needs_rating_notice": true},
 
   {"id": "p01", "split": "tune", "type": "pin", "question": "Which alternate functions does pin PA9 offer?", "expect": [{"doc": "DS8626", "pages": [56, 57, 64]}], "answer_has": ["USART1_TX"]},

@@ -9,24 +9,18 @@
  "records": [
   {
    "id": "s01",
-   "answer": "The highest CPU clock frequency these microcontrollers support is 168 MHz.",
+   "answer": "The highest CPU clock frequency these microcontrollers support is up to 168 MHz.",
    "cited": [
     {
      "doc": "DS8626",
      "page_start": 1,
      "page_end": 1,
      "citation": "DS8626 p. 1 \u00b7 Features"
-    },
-    {
-     "doc": "DS8626",
-     "page_start": 15,
-     "page_end": 16,
-     "citation": "DS8626 p. 15 \u00b7 Table 2. STM32F405xx and STM32F407xx: features and peripheral counts"
     }
    ],
    "notices": [],
    "retried": false,
-   "seconds": 6.63
+   "seconds": 5.98
   },
   {
    "id": "s02",
@@ -47,12 +41,33 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.07
+   "seconds": 3.93
   },
   {
    "id": "s03",
-   "answer": "The parts are specified for an ambient temperature range of \u201340 to 105 \u00b0C.",
+   "answer": "The parts are specified for an ambient temperature range of \u201340 to +105 \u00b0C.",
    "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 14,
+     "page_end": 14,
+     "citation": "DS8626 p. 14 \u00b7 Description"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 3.95
+  },
+  {
+   "id": "s04",
+   "answer": "The STM32F405 can be obtained in the following packages: LQFP, UFBGA, and WLCSP.",
+   "cited": [
+    {
+     "doc": "ES0182",
+     "page_start": 1,
+     "page_end": 1,
+     "citation": "ES0182 p. 1"
+    },
     {
      "doc": "DS8626",
      "page_start": 186,
@@ -62,34 +77,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 3.85
-  },
-  {
-   "id": "s04",
-   "answer": "The STM32F405 can be obtained in LQFP64, LQFP144, and LQFP176 packages.",
-   "cited": [
-    {
-     "doc": "DS8626",
-     "page_start": 169,
-     "page_end": 169,
-     "citation": "DS8626 p. 169 \u00b7 LQFP64 package information (5W)"
-    },
-    {
-     "doc": "DS8626",
-     "page_start": 175,
-     "page_end": 175,
-     "citation": "DS8626 p. 175 \u00b7 LQFP144 package information (1A)"
-    },
-    {
-     "doc": "DS8626",
-     "page_start": 181,
-     "page_end": 181,
-     "citation": "DS8626 p. 181 \u00b7 LQFP176 package information (1T)"
-    }
-   ],
-   "notices": [],
-   "retried": false,
-   "seconds": 5.46
+   "seconds": 4.78
   },
   {
    "id": "s05",
@@ -104,7 +92,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.75
+   "seconds": 4.0
   },
   {
    "id": "s06",
@@ -125,7 +113,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.63
+   "seconds": 5.57
   },
   {
    "id": "s07",
@@ -140,7 +128,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.59
+   "seconds": 4.53
   },
   {
    "id": "s08",
@@ -155,7 +143,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.99
+   "seconds": 3.82
   },
   {
    "id": "s09",
@@ -172,7 +160,7 @@
     "This answer cites absolute maximum ratings. They are stress limits beyond which the device may be permanently damaged, not operating conditions."
    ],
    "retried": false,
-   "seconds": 3.83
+   "seconds": 3.58
   },
   {
    "id": "s10",
@@ -187,7 +175,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.23
+   "seconds": 3.55
   },
   {
    "id": "s11",
@@ -202,7 +190,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 5.98
+   "seconds": 5.66
   },
   {
    "id": "s12",
@@ -217,61 +205,60 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.98
+   "seconds": 4.82
   },
   {
    "id": "r01",
-   "answer": "Yes, you can power VDD directly from a 5 V rail, but it must be within the specified range of 1.8 to 3.6 V. However, if using an external power supply supervisor, VDD must be maintained above 1.8 V.",
+   "answer": "Yes, you can power VDD directly from a 5 V rail as the maximum voltage for VDD is 3.6 V, which is below 5 V.",
    "cited": [
     {
      "doc": "DS8626",
-     "page_start": 25,
-     "page_end": 26,
-     "citation": "DS8626 p. 25 \u00b7 Power supply schemes"
-    },
-    {
-     "doc": "DS8626",
-     "page_start": 26,
-     "page_end": 27,
-     "citation": "DS8626 p. 26 \u00b7 Internal reset OFF"
-    },
-    {
-     "doc": "DS8626",
-     "page_start": 82,
-     "page_end": 82,
-     "citation": "DS8626 p. 82 \u00b7 Table 14. General operating conditions"
-    }
-   ],
-   "notices": [],
-   "retried": false,
-   "seconds": 5.34
-  },
-  {
-   "id": "r02",
-   "answer": "Yes, it is OK to sink 40 mA through a single GPIO pin, as the absolute maximum rating for output current sunk by any I/O and control pin is 25 mA. However, if the total current sunk by all I/Os and control pins must not exceed 240 mA.",
-   "cited": [
-    {
-     "doc": "DS8626",
-     "page_start": 117,
-     "page_end": 118,
-     "citation": "DS8626 p. 117 \u00b7 Table 48. I/O static characteristics"
-    },
-    {
-     "doc": "DS8626",
-     "page_start": 81,
-     "page_end": 81,
-     "citation": "DS8626 p. 81 \u00b7 Table 12. Current characteristics"
+     "page_start": 80,
+     "page_end": 80,
+     "citation": "DS8626 p. 80 \u00b7 Table 11. Voltage characteristics"
     }
    ],
    "notices": [
     "This answer cites absolute maximum ratings. They are stress limits beyond which the device may be permanently damaged, not operating conditions."
    ],
    "retried": false,
-   "seconds": 5.42
+   "seconds": 4.33
+  },
+  {
+   "id": "r03",
+   "answer": "No, it is not acceptable to let the junction temperature reach 140 \u00b0C. The maximum junction temperature, TJ max, is specified as 125 \u00b0C.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 81,
+     "page_end": 81,
+     "citation": "DS8626 p. 81 \u00b7 Table 13. Thermal characteristics"
+    }
+   ],
+   "notices": [
+    "This answer cites absolute maximum ratings. They are stress limits beyond which the device may be permanently damaged, not operating conditions."
+   ],
+   "retried": false,
+   "seconds": 4.77
+  },
+  {
+   "id": "r02",
+   "answer": "It is OK to sink 40 mA through a single GPIO pin, as the absolute maximum rating for output current sunk by any I/O and control pin is 25 mA. However, the GPIOs can sink up to \u00b120 mA with a relaxed VOL/VOH.",
+   "cited": [
+    {
+     "doc": "DS8626",
+     "page_start": 117,
+     "page_end": 118,
+     "citation": "DS8626 p. 117 \u00b7 Table 48. I/O static characteristics"
+    }
+   ],
+   "notices": [],
+   "retried": false,
+   "seconds": 5.83
   },
   {
    "id": "p01",
-   "answer": "Pin PA9 offers the alternate functions: I2C3_SMBA, USART1_TX, DCMI_D0, and EVENTOUT.",
+   "answer": "Pin PA9 offers the following alternate functions: USART1_TX, TIM1_CH2, I2C3_SMBA, DCMI_D0, and EVENTOUT.",
    "cited": [
     {
      "doc": "DS8626",
@@ -282,11 +269,11 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.78
+   "seconds": 5.18
   },
   {
    "id": "p02",
-   "answer": "I2C1_SCL can be carried by PB6, PB8, and PC12. I2C1_SDA can be carried by PB7, PB9, and PC11.",
+   "answer": "PB6 can carry I2C1_SCL and PB7 can carry I2C1_SDA.",
    "cited": [
     {
      "doc": "DS8626",
@@ -296,14 +283,14 @@
     },
     {
      "doc": "DS8626",
-     "page_start": 66,
-     "page_end": 67,
-     "citation": "DS8626 p. 66 \u00b7 Table 9. Alternate function mapping"
+     "page_start": 68,
+     "page_end": 69,
+     "citation": "DS8626 p. 68 \u00b7 Table 9. Alternate function mapping"
     }
    ],
    "notices": [],
    "retried": false,
-   "seconds": 6.4
+   "seconds": 6.03
   },
   {
    "id": "p03",
@@ -324,7 +311,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 6.18
+   "seconds": 7.88
   },
   {
    "id": "p04",
@@ -339,11 +326,11 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.08
+   "seconds": 5.85
   },
   {
    "id": "p05",
-   "answer": "The STM32F405xx and STM32F407xx devices have four USARTs and two UARTs.",
+   "answer": "The STM32F405xx and STM32F407xx have four USARTs and two UARTs.",
    "cited": [
     {
      "doc": "DS8626",
@@ -362,21 +349,15 @@
      "page_start": 15,
      "page_end": 16,
      "citation": "DS8626 p. 15 \u00b7 Table 2. STM32F405xx and STM32F407xx: features and peripheral counts"
-    },
-    {
-     "doc": "DS8626",
-     "page_start": 14,
-     "page_end": 14,
-     "citation": "DS8626 p. 14 \u00b7 Description"
     }
    ],
    "notices": [],
    "retried": false,
-   "seconds": 5.02
+   "seconds": 6.84
   },
   {
    "id": "p06",
-   "answer": "The USB full-speed controller requires a dedicated 48 MHz clock that is generated by a PLL connected to the HSE oscillator.",
+   "answer": "The USB full-speed controller requires a dedicated 48 MHz clock generated by a PLL connected to the HSE oscillator.",
    "cited": [
     {
      "doc": "DS8626",
@@ -387,7 +368,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 5.08
+   "seconds": 6.08
   },
   {
    "id": "p07",
@@ -408,34 +389,22 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 5.07
+   "seconds": 6.13
   },
   {
    "id": "e01",
-   "answer": "Yes, it is a known problem. The BSY flag may stay high when SPI is disabled in certain modes, and the workaround depends on the mode of operation.",
+   "answer": "Yes, it is a known problem. The BSY flag may stay high when SPI is disabled in certain modes, such as master transmit mode with TXE = 1 and BSY = 0, master receive-only mode, or slave mode with NSS signal removed.",
    "cited": [
     {
      "doc": "ES0182",
      "page_start": 26,
      "page_end": 26,
      "citation": "ES0182 p. 26 \u00b7 BSY bit may stay high when SPI is disabled"
-    },
-    {
-     "doc": "ES0182",
-     "page_start": 28,
-     "page_end": 28,
-     "citation": "ES0182 p. 28 \u00b7 BSY flag may stay high at the end of a data transfer in Slave mode"
-    },
-    {
-     "doc": "ES0182",
-     "page_start": 28,
-     "page_end": 28,
-     "citation": "ES0182 p. 28 \u00b7 BSY flag may stay high at the end of a data transfer in Slave mode"
     }
    ],
    "notices": [],
    "retried": false,
-   "seconds": 5.23
+   "seconds": 6.29
   },
   {
    "id": "e02",
@@ -450,11 +419,11 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.8
+   "seconds": 6.4
   },
   {
    "id": "e03",
-   "answer": "You should insert a dummy read operation from the corresponding register just after enabling the peripheral clock, or use the DSB instruction to stall the CPU pipeline, or insert 'n' NOPs where n is 2 for AHB peripherals and 1 + AHB/APB prescaler for APB peripherals.",
+   "answer": "You should insert a delay after enabling the RCC peripheral clock. For AHB peripherals, insert 2 NOPs, and for APB peripherals, insert 1 + (AHB/APB prescaler) NOPs.",
    "cited": [
     {
      "doc": "ES0182",
@@ -465,11 +434,11 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.85
+   "seconds": 5.68
   },
   {
    "id": "e04",
-   "answer": "The device ID you read back could be correct for revision A devices, where STM32F40x and STM32F41x have the same ID as STM32F20x and STM32F21x. To differentiate, check the core device (Cortex-M4 for STM32F4xxx and Cortex-M3 for STM32F2xxx).",
+   "answer": "The device ID might be correct, but there is a known issue where revision A devices have the same device ID for STM32F40x/STM32F41x and STM32F20x/STM32F21x. To differentiate, check the core device (Cortex-M3 for STM32F2xxx and Cortex-M4 for STM32F4xxx).",
    "cited": [
     {
      "doc": "ES0182",
@@ -480,11 +449,11 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 6.2
+   "seconds": 7.11
   },
   {
    "id": "e05",
-   "answer": "The RVU flag is not cleared in Stop mode, preventing further writes to the IWDG_RLR register. Ensure the RVU flag is cleared before entering Stop mode.",
+   "answer": "The RVU flag is not reset in Stop mode, which prevents further write accesses to the IWDG_RLR register. Ensure that the RVU flag is cleared before entering Stop mode.",
    "cited": [
     {
      "doc": "ES0182",
@@ -495,7 +464,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.45
+   "seconds": 5.6
   },
   {
    "id": "e06",
@@ -510,7 +479,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.21
+   "seconds": 5.33
   },
   {
    "id": "e07",
@@ -525,11 +494,11 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.32
+   "seconds": 4.84
   },
   {
    "id": "e08",
-   "answer": "The errata sheet suggests that internal noise on VDD supplies can impact ADC accuracy and recommends configuring the flash memory ART with prefetch OFF and data + instruction cache ON, along with using averaging and filtering algorithms on ADC output codes.",
+   "answer": "The errata sheet suggests that internal noise on VDD supplies can impact ADC accuracy and recommends using averaging and filtering algorithms on ADC output codes as a workaround.",
    "cited": [
     {
      "doc": "ES0182",
@@ -540,11 +509,11 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.62
+   "seconds": 4.16
   },
   {
    "id": "e09",
-   "answer": "Time-triggered communication mode is not supported on the bxCAN controller.",
+   "answer": "No, the time-triggered communication mode is not supported on the CAN controller.",
    "cited": [
     {
      "doc": "ES0182",
@@ -555,11 +524,11 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 3.67
+   "seconds": 4.17
   },
   {
    "id": "e10",
-   "answer": "To recover from the I2C peripheral not generating a Start condition after a bus error, assert the software reset using the SWRST bit of the I2C_CR1 control register.",
+   "answer": "To recover, assert the software reset using the SWRST bit of the I2C_CR1 control register.",
    "cited": [
     {
      "doc": "ES0182",
@@ -570,11 +539,11 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 5.36
+   "seconds": 5.2
   },
   {
    "id": "b01",
-   "answer": "PC13 toggling while the LSE crystal is running may cause an incorrect LSE crystal oscillator clock frequency. Avoid toggling PC13 when LSE is used.",
+   "answer": "No, you cannot use PC13 as a fast-toggling output while the LSE crystal is running. The PC13 signal transitions may cause an incorrect LSE crystal oscillator clock frequency. Avoid toggling PC13 when LSE is used.",
    "cited": [
     {
      "doc": "ES0182",
@@ -585,7 +554,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 5.14
+   "seconds": 6.65
   },
   {
    "id": "b02",
@@ -606,26 +575,32 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 5.33
+   "seconds": 9.04
   },
   {
    "id": "b03",
-   "answer": "The maximum SDIO clock is 75 MHz, but running it at that speed may cause issues with the hold timing at the I/O pin if the BYPASS bit is set to 1 and the NEGEDGE bit is set to 0.",
+   "answer": "The maximum SDIO clock frequency is 48 MHz. Running it at this speed may cause issues with the hold timing at the I/O pin, which is not aligned with the SD/MMC 2.0 specifications.",
    "cited": [
     {
      "doc": "ES0182",
      "page_start": 15,
      "page_end": 15,
      "citation": "ES0182 p. 15 \u00b7 SDIO clock divider Bypass mode may not work properly"
+    },
+    {
+     "doc": "DS8626",
+     "page_start": 164,
+     "page_end": 164,
+     "citation": "DS8626 p. 164 \u00b7 Table 88. Dynamic characteristics: SD/MMC characteristics"
     }
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.76
+   "seconds": 7.53
   },
   {
    "id": "b04",
-   "answer": "The supply voltage of 2.0 V is not allowed for VDDA as it must be greater than 2.4 V for correct ADC readings. The ADC reading will not be right.",
+   "answer": "The supply voltage of 2.0 V is not allowed for VDDA as it must be greater than 2.4 V for correct ADC readings. The ADC input must not be higher than VDDA - 0.6 V.",
    "cited": [
     {
      "doc": "ES0182",
@@ -636,7 +611,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.34
+   "seconds": 6.38
   },
   {
    "id": "b05",
@@ -651,7 +626,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 5.03
+   "seconds": 5.83
   },
   {
    "id": "d01",
@@ -659,7 +634,7 @@
    "cited": [],
    "notices": [],
    "retried": false,
-   "seconds": 5.36
+   "seconds": 4.86
   },
   {
    "id": "d02",
@@ -674,7 +649,7 @@
    ],
    "notices": [],
    "retried": false,
-   "seconds": 5.14
+   "seconds": 5.84
   },
   {
    "id": "d03",
@@ -690,22 +665,22 @@
    "cited": [],
    "notices": [],
    "retried": false,
-   "seconds": 4.58
+   "seconds": 4.63
   },
   {
    "id": "d05",
-   "answer": "The STM32F405xx and STM32F407xx devices have flash memory sizes of 512 Kbytes or 1 Mbytes.",
+   "answer": "The STM32F405xx and STM32F407xx devices have up to 1 MB of flash memory.",
    "cited": [
     {
      "doc": "DS8626",
-     "page_start": 186,
-     "page_end": 186,
-     "citation": "DS8626 p. 186 \u00b7 Ordering information"
+     "page_start": 1,
+     "page_end": 1,
+     "citation": "DS8626 p. 1"
     }
    ],
    "notices": [],
    "retried": false,
-   "seconds": 4.51
+   "seconds": 4.61
   },
   {
    "id": "d06",
@@ -713,7 +688,7 @@
    "cited": [],
    "notices": [],
    "retried": false,
-   "seconds": 4.3
+   "seconds": 4.35
   }
  ]
 }
