@@ -6,6 +6,7 @@ import hashlib
 import io
 import logging
 import re
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -92,12 +93,7 @@ def read_pdf(data: bytes, name: str, progress: Progress | None = None) -> Docume
             "indexed. OCR is out of scope."
         )
 
-    lines: list[Line] = [
-        (number, line.strip())
-        for number, text in enumerate(pages, 1)
-        for line in text.splitlines()
-        if line.strip()
-    ]
+    lines = _body_lines(pages)
     heads = _outline_heads(reader, lines) or _heading_heads(lines)
     if not heads or heads[0][0] > 0:
         heads.insert(0, (0, "", ""))  # text before the first heading, or all of it
@@ -123,6 +119,30 @@ def read_pdf(data: bytes, name: str, progress: Progress | None = None) -> Docume
                 )
             )
     return Document(name, hashlib.sha256(data).hexdigest(), count, chunks, warnings)
+
+
+def _body_lines(pages: list[str]) -> list[Line]:
+    """Every non-empty line with its page, minus running headers and footers.
+
+    A header left in would end the previous section one page late, since it
+    comes before the next page's first heading.
+    """
+    per_page = [[line.strip() for line in text.splitlines() if line.strip()] for text in pages]
+
+    def edges(rows: list[str]) -> set[int]:
+        return set(range(min(3, len(rows)))) | set(range(max(0, len(rows) - 2), len(rows)))
+
+    def key(line: str) -> str:
+        return re.sub(r"\d+", "#", line)  # "DS8626 Rev 12 14/206" on every page
+
+    seen = Counter(key(rows[i]) for rows in per_page for i in edges(rows))
+    repeated = {k for k, n in seen.items() if len(pages) >= 4 and n >= 0.3 * len(pages)}
+    return [
+        (number, line)
+        for number, rows in enumerate(per_page, 1)
+        for i, line in enumerate(rows)
+        if not (i in edges(rows) and key(line) in repeated)
+    ]
 
 
 def _norm(text: str) -> str:

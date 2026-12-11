@@ -55,6 +55,17 @@ def test_falls_back_to_overlapping_chunks_that_keep_page_numbers():
     assert all(line in joined for page in pages for line in page)  # nothing dropped
 
 
+def test_running_headers_do_not_stretch_a_section_onto_the_next_page():
+    names = ["Alpha", "Bravo", "Charlie", "Delta"]
+    pages = [
+        [f"ACME manual page {p}/4", f"{p} {name} section", *[f"{name} body line {chr(97 + n)}." for n in range(6)]]
+        for p, name in enumerate(names, 1)
+    ]
+    doc = read_pdf(make_pdf(pages), "m")
+    assert [(c.page_start, c.page_end) for c in doc.chunks] == [(1, 1), (2, 2), (3, 3), (4, 4)]
+    assert "ACME" not in "".join(c.text for c in doc.chunks)
+
+
 def test_scanned_pdf_is_refused_clearly():
     with pytest.raises(NoTextLayer, match="no text layer.*OCR is out of scope"):
         read_pdf(make_pdf([[], []]), "scan")
