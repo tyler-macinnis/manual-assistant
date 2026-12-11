@@ -57,6 +57,9 @@ python scripts/fetch_docs.py
 streamlit run app.py
 ```
 
+After that first setup, double-clicking `run.bat` starts the app on Windows (it
+also creates `.venv` and installs the app if they are missing).
+
 In the app, click **Load the ST documents** (or upload your own PDFs), wait for
 the index, and ask. The first load reads and embeds the PDFs; after that the
 index comes from `data/index.sqlite`.
