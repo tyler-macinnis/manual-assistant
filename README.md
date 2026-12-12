@@ -73,8 +73,11 @@ python -m manual_assistant ask "Why does my I2C bus stay busy after a reset?"
 
 ### The documents
 
-The demo and the evals use two public STMicroelectronics documents for the
-STM32F405/407: the datasheet (DS8626) and the device errata sheet (ES0182).
+The app works with any technical PDF that has a text layer: upload your own in
+the app or pass them to `index`. The STM32F405/407 documents are only the test
+set. The demo and the evals use two public STMicroelectronics documents, the
+datasheet (DS8626) and the device errata sheet (ES0182), and the eval numbers
+below apply to those two.
 They are ST's copyrighted documents, so they are **not in this repository**.
 `scripts/fetch_docs.py` downloads them from st.com into the git-ignored
 `data/docs/` and checks each file's SHA-256 and revision against
