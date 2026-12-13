@@ -9,6 +9,7 @@ import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 from pypdf import PdfReader
 
@@ -45,9 +46,15 @@ class Chunk:
     text: str
 
     @property
+    def pages(self) -> str:
+        # A plain hyphen, so any console can print the range.
+        last = f"-{self.page_end}" if self.page_end > self.page_start else ""
+        return f"{self.doc} p. {self.page_start}{last}"
+
+    @property
     def citation(self) -> str:
         title = re.sub(r"^\d+(\.\d+)*\s+", "", self.title)
-        return f"{self.doc} p. {self.page_start}" + (f" · {title}" if title else "")
+        return self.pages + (f" · {title}" if title else "")
 
 
 @dataclass
@@ -61,7 +68,9 @@ class Document:
 
 def doc_name(filename: str) -> str:
     """A short name safe to use inside chunk ids: "my manual.pdf" -> "my_manual"."""
-    stem = re.sub(r"\.pdf$", "", filename.replace("\\", "/").rsplit("/", 1)[-1], flags=re.I)
+    stem = re.sub(
+        r"\.pdf$", "", filename.replace("\\", "/").rsplit("/", 1)[-1], flags=re.IGNORECASE
+    )
     return re.sub(r"[^A-Za-z0-9.-]+", "_", stem).strip("_") or "document"
 
 
@@ -84,9 +93,7 @@ def read_pdf(data: bytes, name: str, progress: Progress | None = None) -> Docume
 
     warnings = []
     if total > MAX_PAGES:
-        warnings.append(
-            f"{name} has {total} pages; only the first {MAX_PAGES} were indexed."
-        )
+        warnings.append(f"{name} has {total} pages; only the first {MAX_PAGES} were indexed.")
     if sum(len(p.strip()) for p in pages) < 20 * len(pages):
         raise NoTextLayer(
             f"{name} has no text layer (it looks like a scan), so it cannot be "
@@ -103,12 +110,17 @@ def read_pdf(data: bytes, name: str, progress: Progress | None = None) -> Docume
 
     chunks: list[Chunk] = []
 
-    for (start, title, path), (end, _, _) in zip(heads, heads[1:] + [(len(lines), "", "")]):
+    for (start, title, path), (end, _, _) in pairwise([*heads, (len(lines), "", "")]):
         section = lines[start:end]
         # A line or two at the top of the next page, before its first heading, is
         # usually a running header: it must not add that page to the section.
         last = end - 1
-        while end < len(lines) and last > start and lines[last][0] == lines[end][0] and last - first_line[lines[end][0]] < 3:
+        while (
+            end < len(lines)
+            and last > start
+            and lines[last][0] == lines[end][0]
+            and last - first_line[lines[end][0]] < 3
+        ):
             last -= 1
         last_page = lines[last][0] if section else 0
         if len(section) < 2 and title:
@@ -171,21 +183,21 @@ def _outline_heads(
         last = ""
         for item in items:
             if isinstance(item, list):
-                walk(item, parents + [last] if last else parents)
+                walk(item, [*parents, last] if last else parents)
                 continue
             last = str(item.title).strip()
             try:
                 page = reader.get_destination_page_number(item) + 1
-            except Exception:
+            except Exception:  # noqa: BLE001
                 continue  # an entry that points nowhere
             # A figure's text is scattered labels: leave it in its section.
             if last and not last.startswith("Figure"):
-                entries.append((page, last, " > ".join(parents + [last])))
+                entries.append((page, last, " > ".join([*parents, last])))
 
     try:
         walk(reader.outline, [])
-    except Exception:
-        return []
+    except Exception:  # noqa: BLE001
+        return []  # a damaged outline: fall back to heading-like lines
 
     # The outline's order is not the text's: a table listed under its section
     # can sit after the next heading. So look over the whole page, then sort.

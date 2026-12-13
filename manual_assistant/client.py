@@ -91,8 +91,14 @@ class OllamaClient:
         except urllib.error.HTTPError as exc:  # before OSError: it is a subclass
             if exc.code == 404 and payload:
                 model = payload["model"]
-                raise AIError(f"model {model!r} is not installed (run: ollama pull {model})") from exc
-            raise AIError(f"Ollama returned HTTP {exc.code}") from exc
+                raise AIError(
+                    f"model {model!r} is not installed (run: ollama pull {model})"
+                ) from exc
+            try:
+                reason = f": {json.load(exc)['error']}"  # Ollama says why in the reply
+            except (ValueError, KeyError, TypeError):
+                reason = ""
+            raise AIError(f"Ollama returned HTTP {exc.code}{reason}") from exc
         except OSError as exc:
             # A connect timeout arrives wrapped in URLError, a read timeout bare.
             if isinstance(getattr(exc, "reason", exc), TimeoutError):

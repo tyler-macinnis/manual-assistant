@@ -27,7 +27,13 @@ def test_pinned_file_passes_and_a_new_revision_is_named():
 def test_exit_codes_tell_ci_to_skip_only_when_st_com_is_unreachable(tmp_path, monkeypatch):
     good = make_pdf([["rev twelve"]], metadata={"/Revision": "12"})
     pins = [
-        {"name": n, "title": n, "url": n, "revision": "12", "sha256": hashlib.sha256(good).hexdigest()}
+        {
+            "name": n,
+            "title": n,
+            "url": n,
+            "revision": "12",
+            "sha256": hashlib.sha256(good).hexdigest(),
+        }
         for n in ("A", "B")
     ]
     (tmp_path / "docs.json").write_text(json.dumps(pins), encoding="utf-8")

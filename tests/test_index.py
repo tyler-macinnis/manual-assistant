@@ -1,6 +1,14 @@
 import pytest
 
-from manual_assistant.index import IDENTIFIER, PREFIXES, Cache, Index, _fuse, build_index, prefixes
+from manual_assistant.index import (
+    IDENTIFIER,
+    PREFIXES,
+    Cache,
+    Index,
+    _fuse,
+    build_index,
+    prefixes,
+)
 from manual_assistant.ingest import Chunk
 
 from .fakes import FakeClient
@@ -27,9 +35,18 @@ def test_keyword_search_ranks_by_bm25_and_ignores_question_words():
 
 
 def test_identifiers_are_recognized():
-    found = IDENTIFIER.findall("Is PA9 the USART1 tx on the STM32F407VG? and pa10, I2C1, VBAT, PDR_ON")
+    found = IDENTIFIER.findall(
+        "Is PA9 the USART1 tx on the STM32F407VG? and pa10, I2C1, VBAT, PDR_ON"
+    )
     assert found == ["PA9", "USART1", "STM32F407VG", "pa10", "I2C1", "VBAT", "PDR_ON"]
     assert IDENTIFIER.findall("what is the maximum clock in 2024") == []
+
+
+def test_unmentioned_lists_parts_no_chunk_mentions_but_not_values_or_words():
+    index = Index(CHUNKS)
+    assert index.unmentioned("Is PA9 on the STM32H743 OK at 5V and 40mA? STM32H743?") == [
+        "STM32H743"
+    ]
 
 
 def test_exact_identifier_match_beats_a_chunk_that_repeats_the_other_words():
@@ -53,7 +70,7 @@ def test_embedding_and_hybrid_search_use_the_vectors():
     index = build_index([doc], cache, client, "fake-embed")
     assert index.search("storage temperature", mode="embedding")[0].title == "2 Ratings"
     assert index.search("bus busy after reset", mode="hybrid")[0].title == "3 Reset"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="without embeddings"):
         Index(doc.chunks).search("x", mode="embedding")
 
 
@@ -66,7 +83,9 @@ def test_fusion_rewards_agreement_between_rankings():
 
 
 def test_cache_reads_and_embeds_a_pdf_only_once(tmp_path, monkeypatch):
-    pdf = make_pdf([["1 Intro", "Some text here."], ["2 More", "Other text here."], ["3 End", "Bye now."]])
+    pdf = make_pdf(
+        [["1 Intro", "Some text here."], ["2 More", "Other text here."], ["3 End", "Bye now."]]
+    )
     client = FakeClient()
     progress = []
     cache = Cache(tmp_path / "sub" / "index.sqlite")
@@ -122,7 +141,10 @@ def test_embedding_models_get_their_task_prefixes():
 
 def test_hybrid_keeps_a_chunk_only_one_search_is_sure_of():
     # Chunk 0 is the embedding search's best hit but shares no words with the query.
-    chunks = [chunk(0, "alpha"), *[chunk(i, f"voltage rail filler {i} " + "voltage " * i) for i in range(1, 9)]]
+    chunks = [
+        chunk(0, "alpha"),
+        *[chunk(i, f"voltage rail filler {i} " + "voltage " * i) for i in range(1, 9)],
+    ]
     vectors = [[1.0, 0.0]] + [[0.0, 1.0]] * 8
     index = Index(chunks, vectors, lambda q: [1.0, 0.0])
     assert "d:0" in [c.id for c in index.search("voltage rail", k=5)]

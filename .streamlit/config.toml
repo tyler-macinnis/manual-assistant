@@ -1,3 +1,7 @@
 # Dark by default: the light theme is hard on the eyes on a projector.
 [theme]
 base = "dark"
+
+# Only this machine: by default Streamlit also answers the rest of the network.
+[server]
+address = "localhost"

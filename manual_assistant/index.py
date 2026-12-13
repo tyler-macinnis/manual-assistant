@@ -44,8 +44,10 @@ PREFIXES = {
     "nomic-embed-text": ("search_query: ", "search_document: "),
     "embeddinggemma": ("task: search result | query: ", "title: none | text: "),
     "qwen3-embedding": (
-        "Instruct: Given a question about a technical document, retrieve the "
-        "passages that answer it\nQuery: ",
+        (
+            "Instruct: Given a question about a technical document, retrieve the "
+            "passages that answer it\nQuery: "
+        ),
         "",
     ),
 }
@@ -108,6 +110,20 @@ class Index:
         else:
             ranked = self._by_keyword(query)
         return [self.chunks[i] for i in ranked[:k]]
+
+    def unmentioned(self, query: str) -> list[str]:
+        """Part numbers, pins and peripherals in the query that no chunk mentions.
+
+        Only names that start with a letter and contain a digit count: "OK" is
+        not a part, and "5V" or "40mA" is a value the documents write as "5 V".
+        """
+        return [
+            name
+            for name in dict.fromkeys(IDENTIFIER.findall(query))
+            if name[0].isalpha()
+            and any(ch.isdigit() for ch in name)
+            and any(t not in self._postings for t in tokenize(name))
+        ]
 
     def _by_keyword(self, query: str) -> list[int]:
         """BM25, with the query's identifiers counting for more.
@@ -231,13 +247,21 @@ class Cache:
         with self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO vectors VALUES (?, ?, ?, ?, ?)",
-                (doc.sha256, key, CHUNKER_VERSION, len(vectors[0]) if vectors else 0, flat.tobytes()),
+                (
+                    doc.sha256,
+                    key,
+                    CHUNKER_VERSION,
+                    len(vectors[0]) if vectors else 0,
+                    flat.tobytes(),
+                ),
             )
         return vectors
 
 
 def _document(name: str, sha: str, pages: int, warnings: str, chunks: str) -> Document:
-    return Document(name, sha, pages, [Chunk(**c) for c in json.loads(chunks)], json.loads(warnings))
+    return Document(
+        name, sha, pages, [Chunk(**c) for c in json.loads(chunks)], json.loads(warnings)
+    )
 
 
 def build_index(
@@ -253,9 +277,9 @@ def build_index(
         return Index(chunks)
     vectors: list[array] = []
     for doc in docs:
-        report = (lambda done, total, name=doc.name: progress(name, done, total)) if progress else None
+        report = (
+            (lambda done, total, name=doc.name: progress(name, done, total)) if progress else None
+        )
         vectors += cache.vectors(doc, embed_model, client, report)
     query_prefix = prefixes(embed_model)[0]
-    return Index(
-        chunks, vectors, lambda q: _unit(client.embed(embed_model, [query_prefix + q])[0])
-    )
+    return Index(chunks, vectors, lambda q: _unit(client.embed(embed_model, [query_prefix + q])[0]))

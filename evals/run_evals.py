@@ -12,6 +12,7 @@ Fetch the documents first: python scripts/fetch_docs.py
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from datetime import date
@@ -52,7 +53,10 @@ def load_docs(cache: Cache) -> list:
         path = ROOT / "data" / "docs" / f"{pin['name']}.pdf"
         if not path.exists():
             sys.exit(f"{path} is missing. Run: python scripts/fetch_docs.py")
-        docs.append(cache.load(path.read_bytes(), pin["name"]))
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != pin["sha256"]:  # the page numbers belong to the pin
+            sys.exit(f"{path} is not the pinned file. Run: python scripts/fetch_docs.py")
+        docs.append(cache.load(data, pin["name"]))
     return docs
 
 
@@ -208,27 +212,37 @@ def tables(split: str, questions: dict[str, dict], runs: list[dict], retrieval: 
         return f"`{name}`" + (" (default)" if name == chosen else "")
 
     out = ["## Retrieval: recall@5", ""]
-    out += ["| Embedding model | Keyword only | Embedding only | Hybrid |", "| --- | --- | --- | --- |"]
+    out += [
+        "| Embedding model | Keyword only | Embedding only | Hybrid |",
+        "| --- | --- | --- | --- |",
+    ]
     for model, row in retrieval.items():
         cells = [ratio((row[f"{split}/{m}"]["hits"], row[f"{split}/{m}"]["total"])) for m in MODES]
         out.append(f"| {default(model, DEFAULT_EMBED_MODEL)} | " + " | ".join(cells) + " |")
     out += [
         "",
-        "A question counts as recalled when the top 5 chunks include an expected page "
-        "from every document the question needs. Keyword search does not use the "
-        "embedding model, so that column is the same in every row.",
+        (
+            "A question counts as recalled when the top 5 chunks include an expected page "
+            "from every document the question needs. Keyword search does not use the "
+            "embedding model, so that column is the same in every row."
+        ),
         "",
         "## Answers, by chat model",
         "",
     ]
     if not runs:
-        return out + ["No chat runs yet."]
+        return [*out, "No chat runs yet."]
     stats = [summarize(run, questions, split) for run in runs]
-    out.append("| Metric | " + " | ".join(default(r["model"], DEFAULT_CHAT_MODEL) for r in runs) + " |")
+    out.append(
+        "| Metric | " + " | ".join(default(r["model"], DEFAULT_CHAT_MODEL) for r in runs) + " |"
+    )
     out.append("| --- |" + " --- |" * len(runs))
     rows = [
         ("Answerable questions answered with a correct citation", lambda s, r: ratio(s["correct"])),
-        ("Answer contains the expected value (where one is defined)", lambda s, r: ratio(s["value"])),
+        (
+            "Answer contains the expected value (where one is defined)",
+            lambda s, r: ratio(s["value"]),
+        ),
         ("Unanswerable questions correctly declined", lambda s, r: ratio(s["declined"])),
         ("Citation precision", lambda s, r: ratio(s["precision"])),
         ("Absolute-maximum-ratings notice shown when needed", lambda s, r: ratio(s["notice"])),
@@ -242,7 +256,11 @@ def tables(split: str, questions: dict[str, dict], runs: list[dict], retrieval: 
         ("Run on", lambda s, r: r["date"]),
     ]
     for label, cell in rows:
-        out.append(f"| {label} | " + " | ".join(cell(s, r) for s, r in zip(stats, runs)) + " |")
+        out.append(
+            f"| {label} | "
+            + " | ".join(cell(s, r) for s, r in zip(stats, runs, strict=True))
+            + " |"
+        )
     return out
 
 
@@ -295,8 +313,10 @@ def run_report() -> None:
         "",
         intro("tune"),
         "",
-        "The prompt was tuned and the default models were chosen from these numbers "
-        "only. The held-out numbers are in [results.md](results.md).",
+        (
+            "The prompt was tuned and the default models were chosen from these numbers "
+            "only. The held-out numbers are in [results.md](results.md)."
+        ),
         "",
         *tables("tune", questions, runs, retrieval),
         "",
@@ -307,18 +327,24 @@ def run_report() -> None:
         "",
         intro("heldout"),
         "",
-        "Nothing was tuned on these questions. Model choice and prompt tuning used "
-        "the tuning split: see [comparison.md](comparison.md).",
+        (
+            "Nothing was tuned on these questions. Model choice and prompt tuning used "
+            "the tuning split: see [comparison.md](comparison.md)."
+        ),
         "",
         *tables("heldout", questions, runs, retrieval),
         "",
         "What the answer metrics do and do not show:",
         "",
-        "- A correct citation means at least one cited chunk covers an expected page. "
-        "It does not prove the model read the page correctly.",
-        "- \"Contains the expected value\" is a plain substring check (for example "
-        "\"168\") on the questions that have a single crisp value. It is a sanity "
-        "check, not a grade of the whole answer.",
+        (
+            "- A correct citation means at least one cited chunk covers an expected page. "
+            "It does not prove the model read the page correctly."
+        ),
+        (
+            '- "Contains the expected value" is a plain substring check (for example '
+            '"168") on the questions that have a single crisp value. It is a sanity '
+            "check, not a grade of the whole answer."
+        ),
         "- Citation precision is the share of cited chunks that cover an expected page.",
         "- Latency is wall-clock time on the development laptop, model already loaded.",
         "",
@@ -341,7 +367,9 @@ def run_keyword_check() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     retrieval = commands.add_parser("retrieval")
     retrieval.add_argument("--embed-models", nargs="+", default=EMBED_MODELS)
