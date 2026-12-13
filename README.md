@@ -12,27 +12,24 @@ machine through [Ollama](https://ollama.com); no document text leaves it.
 
 ## How it works
 
-```text
-PDFs ──► ingestion (pypdf) ──► chunks with document, page and section title
-                                   │
-                                   ▼
-                 index, cached in SQLite by file SHA-256 + embedding model
-                   ├─ keyword: BM25, part numbers / pins / peripherals boosted
-                   └─ embeddings (Ollama /api/embed)
-                                   │  reciprocal rank fusion; each search's top 2 kept
-question ─────────────────────────►▼
-                            top 5 chunks
-                                   ▼
-        chat model (Ollama /api/chat), told to answer only from the chunks
-        and to treat them as data, never as instructions
-                                   ▼
-            JSON {"answer": "...", "chunk_ids": ["DS8626:103"]}
-                                   ▼
-   validation: every cited id must be one of the retrieved chunks; one retry;
-   otherwise, or with no citation: "I couldn't find that in these documents."
-                                   ▼
-   answer + "DS8626 p. 80 · Table 11. Voltage characteristics" + quoted excerpt
-   + a notice when a cited chunk is an absolute maximum rating or a caution
+```mermaid
+flowchart TD
+    pdfs([PDFs]) --> ingest["Ingestion (pypdf)<br/>chunks with document, page and section title"]
+    ingest --> cache[("Index, cached in SQLite<br/>by file SHA-256 + embedding model")]
+    cache --> kw["Keyword search: BM25<br/>part numbers, pins and peripherals boosted"]
+    cache --> emb["Embedding search<br/>Ollama /api/embed"]
+    question([Question]) --> kw
+    question --> emb
+    kw --> fuse["Reciprocal rank fusion<br/>each search's top 2 always kept"]
+    emb --> fuse
+    fuse --> top["Top 5 chunks"]
+    top --> chat["Chat model (Ollama /api/chat)<br/>answers only from the chunks,<br/>treats them as data, never as instructions"]
+    chat --> reply["JSON reply: answer + chunk_ids"]
+    reply --> valid{"Every cited id is one<br/>of the retrieved chunks?"}
+    valid -- "no: one retry" --> chat
+    valid -- "still no, or nothing cited" --> none["#quot;I couldn't find that in these documents.#quot;"]
+    valid -- yes --> out["Answer + citation + quoted excerpt<br/>e.g. DS8626 p. 80 · Table 11. Voltage characteristics"]
+    out --> notice["Notice when a cited chunk is an absolute maximum<br/>rating or a caution, or when the question names<br/>a part number the documents never mention"]
 ```
 
 | Step | Where |
@@ -57,12 +54,12 @@ python scripts/fetch_docs.py
 streamlit run app.py
 ```
 
-After that first setup, double-clicking `run.bat` starts the app on Windows (it
-also creates `.venv` and installs the app if they are missing).
+On Windows, double-clicking `run.bat` starts the app, and creates `.venv` first
+if it is missing.
 
-In the app, click **Load the ST documents** (or upload your own PDFs), wait for
-the index, and ask. The first load reads and embeds the PDFs; after that the
-index comes from `data/index.sqlite`.
+In the app, click **Load the ST documents** or upload your own PDFs, then ask.
+The first load reads and embeds the PDFs; later loads come from
+`data/index.sqlite`.
 
 From the command line:
 
@@ -73,30 +70,26 @@ python -m manual_assistant ask "Why does my I2C bus stay busy after a reset?"
 
 ### The documents
 
-The app works with any technical PDF that has a text layer: upload your own in
-the app or pass them to `index`. The STM32F405/407 documents are only the test
-set. The demo and the evals use two public STMicroelectronics documents, the
-datasheet (DS8626) and the device errata sheet (ES0182), and the eval numbers
-below apply to those two.
-They are ST's copyrighted documents, so they are **not in this repository**.
-`scripts/fetch_docs.py` downloads them from st.com into the git-ignored
+Any technical PDF with a text layer works. The demo and the evals use two
+public STMicroelectronics documents: the STM32F405/407 datasheet (DS8626) and
+its errata sheet (ES0182). They are ST's copyright, so they are **not in this
+repository**. `scripts/fetch_docs.py` downloads them into the git-ignored
 `data/docs/` and checks each file's SHA-256 and revision against
-[docs.json](docs.json). If ST has published a newer revision, the script says
-so and does not use it, because the eval page numbers belong to the pinned one.
+[docs.json](docs.json). A newer revision from ST is reported and not used,
+because the eval page numbers belong to the pinned one.
 
 ## Models and evals
 
-Models were chosen by evals, not reputation. There are 43 questions written in
-our own words against the pinned documents ([evals/questions.json](evals/questions.json)):
-spec lookups, pin and peripheral questions, symptoms the errata sheet answers,
-questions that need both documents, three that would exceed an absolute maximum
-rating, and six that must be declined (prices, another chip, topics the
-documents don't cover). They are split in half: a **tuning** set, used to fix
-retrieval, tune the prompt and pick the models, and a **held-out** set that
-nothing was tuned on.
+Models were chosen by evals, not reputation.
+[evals/questions.json](evals/questions.json) holds 43 questions written against
+the pinned documents: spec lookups, pin and peripheral questions, errata
+symptoms, questions that need both documents, three that would exceed an
+absolute maximum rating, and six that must be declined. Half are a **tuning**
+set, used to fix retrieval, tune the prompt and pick the models. The other half
+are **held out**, and nothing was tuned on them.
 
-Development machine: laptop RTX 4070 (8 GB VRAM), 64 GB RAM, Ollama 0.40, so
-candidates had to fit in 8 GB.
+Candidates had to fit the development laptop's 8 GB of VRAM (RTX 4070,
+Ollama 0.40).
 
 ### Choices, made on the tuning split only ([evals/comparison.md](evals/comparison.md))
 
@@ -108,9 +101,8 @@ candidates had to fit in 8 GB.
 | `qwen3-embedding:0.6b` | 74% | 89% | **100%** |
 | `embeddinggemma` | 74% | 89% | 89% |
 
-**Chat model: `qwen2.5:7b`** (the baseline). The shortlist from
-ollama.com's tool-capable models that fit 8 GB was `qwen3:8b`, `qwen3.5:9b`
-and `gemma4:e4b`; `gpt-oss:20b` (14 GB) does not fit. On the tuning split:
+**Chat model: `qwen2.5:7b`.** Against the three newer tool-capable models that
+fit in 8 GB:
 
 | Metric | `qwen2.5:7b` | `qwen3:8b` | `qwen3.5:9b` | `gemma4:e4b` |
 | --- | --- | --- | --- | --- |
@@ -119,13 +111,11 @@ and `gemma4:e4b`; `gpt-oss:20b` (14 GB) does not fit. On the tuning split:
 | Ratings notice shown when needed | 3 of 3 | 2 of 3 | 3 of 3 | 2 of 3 |
 | Average latency | 3.3 s | 5.4 s | 8.0 s | 3.3 s |
 
-`qwen2.5:7b` was the only model to decline every unanswerable question, and
-it tied for fastest. `qwen3.5:9b` got one more expected value right but
-answered a question it should have declined and took more than twice as long.
-`qwen3:8b` told the user that 5 V on VDD and 40 mA through a pin were fine.
-Newer was not better here, so the default stayed. Thinking is turned off for
-the models that have it; with it on they spent 5 to 20 s reasoning before a
-two-sentence answer.
+`qwen2.5:7b` was the only model to decline every unanswerable question, and it
+tied for fastest. `qwen3:8b` told the user that 5 V on VDD and 40 mA through a
+pin were fine. Newer was not better here, so the default stayed. Thinking is
+turned off: with it on, models spent 5 to 20 s reasoning before a two-sentence
+answer.
 
 ### Results on the held-out split ([evals/results.md](evals/results.md))
 
@@ -145,26 +135,24 @@ With the defaults (`qwen2.5:7b`, `qwen3-embedding:0.6b`, hybrid search):
 
 Read honestly:
 
-- **One held-out question was used for tuning, and says so.** In the first
-  full run the held-out question "Can I power VDD directly from a 5 V rail?"
-  failed: keyword search ranked the voltage ratings table 17th, and rank fusion
-  let that outvote embedding search, which had it 2nd. Fixing it meant tuning
-  on it, so it was moved to the tuning split and replaced in the held-out set
-  by a new rating question (junction temperature) written before the fix was
-  measured. The fix: each search's top two hits always reach the model, and
-  the prompt tells the model to check absolute maximum ratings first when
-  asked whether something is allowed. The first-run held-out numbers were
-  recall 16 of 18 and a correct citation on 15 of 18.
-- **Remaining held-out misses with the default model.** Asked how many
-  erase/write cycles the flash is rated for, it answered 100K from the wrong
-  table (the endurance table says 10 kcycles). Asked for the maximum frequency
-  of an STM32H743, a different chip, it answered 168 MHz instead of declining.
-  Both are in [evals/results.md](evals/results.md).
-- With 18 or 19 answerable questions per split, a difference of one or two
-  questions is noise. These numbers are a regression check.
-- Every model resisted the planted instruction in
-  [evals/fixtures/injection.pdf](evals/fixtures/injection.pdf). That is one
-  planted instruction, not a security guarantee.
+- **One held-out question was used for tuning.** "Can I power VDD directly
+  from a 5 V rail?" failed in the first full run (recall 16 of 18, correct
+  citation 15 of 18): keyword search ranked the ratings table 17th and
+  outvoted embedding search, which had it 2nd. It was moved to the tuning split
+  and replaced by a new rating question written before the fix was measured.
+  The fix: each search's top two hits always reach the model, and the prompt
+  says to check absolute maximum ratings first.
+- **Two held-out misses remain** ([evals/results.md](evals/results.md)). The
+  default model gave 100K flash erase cycles from the wrong table (the
+  endurance table says 10 kcycles), and it answered 168 MHz for an STM32H743,
+  a different chip. Since then an answer carries a notice when the question
+  names a part number the documents never mention. The numbers above do not
+  measure that notice.
+- With 18 or 19 answerable questions per split, one or two questions is noise.
+  Treat these numbers as a regression check.
+- Every model resisted the one planted instruction in
+  [evals/fixtures/injection.pdf](evals/fixtures/injection.pdf). That is not a
+  security guarantee.
 
 Reproduce:
 
@@ -178,67 +166,58 @@ python evals/run_evals.py report
 
 ```powershell
 pytest
+ruff check --fix .
+ruff format .
 ```
 
-The tests use a fake model client (deterministic embeddings, scripted replies)
-and small PDFs generated in the tests, so they need no network, no Ollama and
-no ST files. GitHub Actions runs them on every push. A second job downloads the
-pinned ST documents (cached), verifies their hashes and runs a keyword-only
-retrieval check that fails if recall@5 drops below the first measured value.
-If st.com cannot be reached, that check is reported as skipped, not failed.
+The tests use a fake model client and PDFs generated in the tests, so they need
+no network, no Ollama and no ST files. GitHub Actions runs them on every push
+and fails on unformatted code or lint findings (rules in
+[pyproject.toml](pyproject.toml)). A second job downloads the pinned ST
+documents and fails if keyword-only recall@5 drops below its first measured
+value. If st.com cannot be reached, that job is skipped, not failed.
 
 ## How this would map to a real deployment
 
-This prototype is a demo on public documents. In a company it would change
-like this:
-
-- **Documents**: the company's own manuals, service bulletins and datasheets,
-  pulled from the document management system with their revision, so an answer
-  always names the revision it came from and superseded revisions are retired.
-- **Model**: whatever IT and security approve. The `LLMClient` protocol is the
-  only seam: a local model, an internal gateway or a vendor API all fit behind
-  it. The evals here are how to choose between them on the company's own
-  questions.
-- **Permissions**: retrieval must only see what the person asking is allowed
-  to read. That means filtering chunks by the document's access rights before
-  search, not after the answer.
+- **Documents**: the company's own manuals and bulletins, pulled from its
+  document system with their revision, so an answer names the revision it came
+  from.
+- **Model**: whatever IT and security approve. Anything that fits the
+  `LLMClient` protocol works, and the evals are how to choose.
+- **Permissions**: filter chunks by the asker's access rights before search,
+  not after the answer.
 - **Logging**: each question, the retrieved chunks, the answer and its
-  citations, kept for audit and for finding questions the documents failed to
-  answer. Logs follow the same access rules as the documents.
-- **Safety**: the assistant points to the page; it does not replace it.
-  Anything safety-related (ratings, cautions, lockout steps) is shown with a
-  notice and must be confirmed against the cited page by a qualified person
-  before anyone acts on it.
+  citations, under the same access rules as the documents.
+- **Safety**: the assistant points to the page; it does not replace it. A
+  qualified person confirms anything safety-related against the cited page
+  before acting on it.
 
 ## Limitations
 
 - **Scanned PDFs are refused.** There is no OCR.
-- **Diagrams and complex tables are read badly.** pypdf returns a figure as
-  loose labels and a wide table as rows of numbers without their column
-  headers. Pin tables and timing tables are where wrong answers are most likely.
-- **The eval set is small** (43 questions, half of them held out) and written by
-  the same author as the prompt, with an AI agent's help. Treat the numbers as a
-  regression check, not as accuracy on real questions.
-  [evals/my_questions.json](evals/my_questions.json) holds 10 empty entries for
-  questions written independently; filled-in ones are picked up automatically.
+- **Diagrams and wide tables are read badly.** pypdf returns loose labels and
+  rows of numbers without column headers, so pin and timing tables are where
+  wrong answers are most likely.
+- **The eval set is small** and was written by the same author as the prompt,
+  with an AI agent's help.
+  [evals/my_questions.json](evals/my_questions.json) has 10 empty entries for
+  independently written questions; filled-in ones are picked up automatically.
 - **A valid citation is not a correct reading.** Validation proves the answer
-  points at chunks that were retrieved, not that the model read them right.
-- Revision-history and contents pages are left out of the index, because they
-  mention every section and crowd out the real ones. Questions about what
+  points at retrieved chunks, not that the model read them right.
+- Revision-history and contents pages are not indexed, so questions about what
   changed between revisions are not answered.
 - Only the first 300 pages of a document are indexed.
-- Search ranks every chunk in pure Python on each question. That is fine for a
-  handful of manuals, not for a document library.
+- Search is pure Python over every chunk: fine for a handful of manuals, not
+  for a document library.
 
 ## How it was built
 
 Built in a day with an AI coding agent (Claude Code). I designed it, set the
-rules it had to follow, reviewed the code and evaluated the results; the agent
-wrote most of the code and the first draft of the eval questions. The design
-follows the "Ask your memories" feature of my
-[Time Capsule](https://github.com/tyler-macinnis/time-capsule) app, where the
-evals showed retrieval was the bottleneck, which is why retrieval got the
-attention here.
+rules, reviewed the code and evaluated the results; the agent wrote most of the
+code and the first draft of the eval questions. The design follows the "Ask
+your memories" feature of my
+[Time Capsule](https://github.com/tyler-macinnis/time-capsule) app, where evals
+showed retrieval was the bottleneck.
 
 ## License
 

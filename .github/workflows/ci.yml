@@ -8,6 +8,17 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"  # the ruff version comes from pyproject.toml
+      - run: ruff check .
+      - run: ruff format --check .
+
   tests:
     runs-on: ubuntu-latest
     strategy:
@@ -18,7 +29,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install pypdf pytest
+      - run: pip install -e ".[ui,dev]"  # streamlit too: tests/test_app.py runs the page
       - run: pytest
 
   # Downloads the pinned ST documents (never committed) and verifies their hashes.

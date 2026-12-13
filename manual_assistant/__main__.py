@@ -7,7 +7,13 @@ import sys
 from pathlib import Path
 
 from .answer import ask, excerpt
-from .client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, AIError, LLMClient, OllamaClient
+from .client import (
+    DEFAULT_CHAT_MODEL,
+    DEFAULT_EMBED_MODEL,
+    AIError,
+    LLMClient,
+    OllamaClient,
+)
 from .index import DEFAULT_DB, Cache, build_index
 from .ingest import NoTextLayer, doc_name
 
@@ -21,9 +27,7 @@ def main(argv: list[str] | None = None, client: LLMClient | None = None) -> int:
     parser = argparse.ArgumentParser(prog="manual_assistant", description=__doc__)
     parser.add_argument("--db", default=str(DEFAULT_DB), help="index cache (default: %(default)s)")
     parser.add_argument("--embed-model", default=DEFAULT_EMBED_MODEL)
-    parser.add_argument(
-        "--keyword-only", action="store_true", help="search without embeddings"
-    )
+    parser.add_argument("--keyword-only", action="store_true", help="search without embeddings")
     commands = parser.add_subparsers(dest="command", required=True)
     index_cmd = commands.add_parser("index", help="read and index PDFs")
     index_cmd.add_argument("files", nargs="+", metavar="FILE")
@@ -58,7 +62,7 @@ def main(argv: list[str] | None = None, client: LLMClient | None = None) -> int:
             if embed_model:
                 print(f"Embedding with {embed_model}")
                 build_index(docs, cache, client, embed_model, _progress)
-            print("Indexed. Now: python -m manual_assistant ask \"your question\"")
+            print('Indexed. Now: python -m manual_assistant ask "your question"')
             return 0
 
         docs = cache.documents()

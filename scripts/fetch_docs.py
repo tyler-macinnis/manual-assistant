@@ -29,7 +29,7 @@ def revision(data: bytes) -> str:
     """The revision ST records in the PDF's metadata, or "unknown"."""
     try:
         return str((PdfReader(io.BytesIO(data)).metadata or {}).get("/Revision", "unknown"))
-    except Exception:
+    except Exception:  # noqa: BLE001
         return "unknown"
 
 
