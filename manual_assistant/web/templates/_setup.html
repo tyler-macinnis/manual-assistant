@@ -1,0 +1,27 @@
+{# The first-run panel. Needs `setup` from core.setup_state(). Ollama's text is untrusted. #}
+{% if setup.state %}
+<section class="notice setup" aria-labelledby="setup-title" hx-disable>
+  {% if setup.state == "down" %}
+  <h2 id="setup-title">Ollama is not answering</h2>
+  <p>Ollama does not answer at <code>{{ setup.address }}</code>: {{ setup.error }}</p>
+  <p>Start Ollama, or change its address in <a href="/settings">Settings</a>. You can still search: questions return the matching passages.</p>
+  {% elif setup.state == "no-models" %}
+  <h2 id="setup-title">Ollama has no models</h2>
+  <p>Ollama answers at <code>{{ setup.address }}</code> but has no models installed. Install a chat model and an embedding model, for example:</p>
+  <pre>ollama pull {{ DEFAULT_CHAT_MODEL }}
+ollama pull {{ DEFAULT_EMBED_MODEL }}</pre>
+  <p>You can still search: questions return the matching passages.</p>
+  {% else %}
+  <h2 id="setup-title">Choose your models</h2>
+  <p>Not chosen yet: {{ setup.missing|join(" and ") }} model.
+    {%- if "chat" in setup.missing %} Until then, questions return the matching passages.{% endif %}
+    {%- if "embedding" in setup.missing %} Search is by keyword only.{% endif %}</p>
+  <p>Installed:</p>
+  <ul>{% for name in setup.installed %}<li><code>{{ name }}</code></li>{% endfor %}</ul>
+  <p><a href="/settings">Choose them in Settings</a></p>
+  {% endif %}
+  {% if setup.state in ("down", "no-models") %}
+  <form method="get"><button type="submit">Check again</button></form>
+  {% endif %}
+</section>
+{% endif %}

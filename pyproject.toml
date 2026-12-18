@@ -4,7 +4,15 @@ version = "0.1.0"
 description = "Answers questions from technical PDFs, with citations, or says it doesn't know"
 license = "MIT"
 requires-python = ">=3.12"
-dependencies = ["pypdf>=5"]
+# The app: fastapi routes requests (and has the telemetry switch the app turns off),
+# uvicorn serves them, jinja2 renders the pages, python-multipart reads uploads.
+dependencies = [
+    "pypdf>=5",
+    "fastapi>=0.168",
+    "uvicorn>=0.56",
+    "jinja2>=3.1.6",
+    "python-multipart>=0.0.34",
+]
 
 [project.scripts]
 manual-assistant = "manual_assistant.__main__:main"
@@ -12,10 +20,14 @@ manual-assistant = "manual_assistant.__main__:main"
 [project.optional-dependencies]
 ui = ["streamlit>=1.40"]
 # Ruff is held to one minor version: a new one can change how the formatter lays code out.
-dev = ["pytest>=8", "ruff>=0.17,<0.18"]
+# httpx runs FastAPI's TestClient.
+dev = ["pytest>=8", "ruff>=0.17,<0.18", "httpx>=0.29"]
 
 [tool.setuptools]
-packages = ["manual_assistant"]
+packages = ["manual_assistant", "manual_assistant.web"]
+
+[tool.setuptools.package-data]
+"manual_assistant.web" = ["templates/*.html", "static/*"]
 
 [tool.ruff]
 line-length = 100

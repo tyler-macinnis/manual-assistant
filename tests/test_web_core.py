@@ -1,0 +1,333 @@
+"""The app's shared parts: vendored htmx, templates, static files, the indexer, the
+first-run state and the local socket."""
+
+import hashlib
+import json
+import re
+import socket
+import threading
+from html.parser import HTMLParser
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from jinja2 import StrictUndefined
+
+from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL
+from manual_assistant.library import LibraryError
+from manual_assistant.web import bind_local, core
+from manual_assistant.web.core import setup_state, templates
+
+from .fakes import FakeClient
+from .pdfgen import make_pdf
+from .web import add_doc, browser, make_app
+
+WEB = Path(core.__file__).parent
+STATIC = WEB / "static"
+VOLTS = make_pdf([["1 Ratings", "The widget runs at up to 12 volts."]], outline=[("1 Ratings", 0)])
+SCAN = make_pdf([[]])
+
+
+def render(template: str, **context) -> str:
+    request = SimpleNamespace(url=SimpleNamespace(path="/library"))
+    return templates.env.get_template(template).render(request=request, csrf="TOKEN", **context)
+
+
+class Tags(HTMLParser):
+    def __init__(self, html: str) -> None:
+        super().__init__()
+        self.tags: list[tuple[str, dict]] = []
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, dict(attrs)))
+
+
+# Vendored htmx
+
+
+def test_htmx_matches_vendor_json():
+    (entry,) = json.loads((STATIC / "vendor.json").read_text())
+    data = (STATIC / entry["file"]).read_bytes()
+    assert hashlib.sha256(data).hexdigest() == entry["sha256"]
+    assert entry["version"] == "2.0.11" and b'version:"2.0.11"' in data
+    assert entry["license"] == "0BSD"
+    assert entry["url"].startswith("https://registry.npmjs.org/htmx.org/")
+
+
+def test_htmx_config_turns_off_eval_scripts_and_inline_styles():
+    tags = Tags(render("base.html")).tags
+    (meta,) = [a for t, a in tags if t == "meta" and a.get("name") == "htmx-config"]
+    config = json.loads(meta["content"])
+    assert config["allowEval"] is False
+    assert config["allowScriptTags"] is False
+    assert config["selfRequestsOnly"] is True
+    assert config["includeIndicatorStyles"] is False  # an inline <style> the CSP would block
+    assert config["allowNestedOobSwaps"] is False
+    # Refusals (a stale token, a too-large upload) are shown in the target, not dropped.
+    assert {"code": "[45]..", "swap": True, "error": True, "swapOverride": "innerHTML"} in (
+        config["responseHandling"]
+    )
+
+
+def test_base_page_shell():
+    html = render("base.html")
+    tags = Tags(html).tags
+    assert ("html", {"lang": "en"}) in tags
+    (body,) = [a for t, a in tags if t == "body"]
+    assert json.loads(body["hx-headers"]) == {"X-CSRF-Token": "TOKEN"}
+    assert [a["src"] for t, a in tags if t == "script"] == ["/static/htmx.min.js"]
+    assert [a["href"] for t, a in tags if t == "link"] == ["/static/app.css"]
+    assert ("a", {"class": "skip", "href": "#main"}) in tags
+    assert ("main", {"id": "main"}) in tags
+    assert ("a", {"href": "/library", "aria-current": "page"}) in tags
+    assert ("a", {"href": "/"}) in tags  # only the current page is marked
+    assert "Answers only from the PDFs you load" in html
+
+
+def test_csrf_field_macro():
+    template = templates.env.from_string(
+        '{% from "_macros.html" import csrf_field with context %}{{ csrf_field() }}'
+    )
+    assert template.render(csrf="T&K") == '<input type="hidden" name="csrf_token" value="T&amp;K">'
+
+
+# Escaping rules, checked in the source of every template and module of the app
+
+TEMPLATES = sorted((WEB / "templates").glob("*.html"))
+SOURCES = [*TEMPLATES, *sorted(WEB.glob("*.py")), STATIC / "app.css"]
+FORBIDDEN = [
+    r"\|\s*safe",
+    r"Markup",
+    r"autoescape\s*=\s*False",
+    r"\{%-?\s*autoescape",
+    r"\bstyle\s*=",
+    r"<style",
+    r"hx-on",
+    r"hx-boost",
+    r"hx-push-url",
+    r"hx-swap-oob",
+    r"\bon[a-z]+\s*=\s*[\"']",
+    r"(src|href|action)\s*=\s*[\"']?\s*(https?:)?//",
+    r"url\(\s*[\"']?\s*(https?:)?//",
+    r"javascript:",
+]
+
+
+@pytest.mark.parametrize("path", SOURCES, ids=lambda p: p.name)
+def test_source_lint(path):
+    text = path.read_text(encoding="utf-8")
+    for pattern in FORBIDDEN:
+        assert not re.search(pattern, text), (path.name, pattern)
+
+
+@pytest.mark.parametrize("path", TEMPLATES, ids=lambda p: p.name)
+def test_template_lint(path):
+    text = path.read_text(encoding="utf-8")
+    # A script tag only to load htmx; no inline script.
+    for match in re.finditer(r"<script\b[^>]*>", text):
+        assert match.group() == '<script src="/static/htmx.min.js">', path.name
+    # A value in an attribute is double-quoted, so text cannot end the attribute; the one
+    # exception is hx-headers, whose JSON (by tojson) has its quotes escaped.
+    for match in re.finditer(r"=\s*(?!\")\{\{|='[^']*\{\{[^']*'", text):
+        assert match.group().startswith('=\'{{ {"X-CSRF-Token"'), (path.name, match.group())
+
+
+def test_environment_escapes_and_fails_on_missing_values():
+    assert templates.env.autoescape is True
+    assert templates.env.undefined is StrictUndefined
+
+
+# Static files
+
+
+def test_static_types_and_paths(tmp_path):
+    with make_app(tmp_path) as app:
+        c = browser(app)
+        js = c.get("/static/htmx.min.js")
+        assert js.status_code == 200 and js.headers["content-type"].startswith("text/javascript")
+        assert c.get("/static/app.css").headers["content-type"].startswith("text/css")
+        for path in (
+            "/static/%2e%2e/core.py",
+            "/static/..%2fcore.py",
+            "/static/%2e%2e%2f__init__.py",
+        ):
+            assert c.get(path).status_code == 404, path
+
+
+# The app's Library objects
+
+
+def test_three_libraries_on_one_folder(tmp_path):
+    with make_app(tmp_path) as app:
+        s = app.state
+        libs = [s.lib, s.ask_lib, s.indexer.lib]
+        assert len({id(lib) for lib in libs}) == 3
+        assert {lib.data for lib in libs} == {tmp_path / "data"}
+        assert s.lock is not s.ask_lock
+        assert s.jobs == {}
+
+
+def test_telemetry_is_off_even_when_the_environment_asks(tmp_path, monkeypatch):
+    monkeypatch.setenv("FASTAPI_OTEL_AUTO_CONFIGURE", "true")
+    with make_app(tmp_path) as app:
+        config = app._telemetry
+        assert not any(config[k] for k in ("tracing", "metrics", "logs", "auto_configure"))
+
+
+# Indexer
+
+
+class BlockingClient(FakeClient):
+    """Embedding waits for release, and records what the indexer reported meanwhile."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.release = threading.Event()
+        self.indexer = None
+        self.seen: list[dict] = []
+
+    def embed(self, model, texts):
+        if self.indexer is not None:
+            self.seen.append(dict(self.indexer.progress))
+        self.release.wait(10)
+        return super().embed(model, texts)
+
+
+def test_indexer_adds_with_progress_and_vectors(tmp_path):
+    client = BlockingClient()
+    with make_app(tmp_path, client) as app:
+        app.state.lib.set_settings(embed_model="fake-embed")
+        indexer = client.indexer = app.state.indexer
+        indexer.add("widget manual.pdf", VOLTS)
+        assert indexer.busy  # at once, before the job has run
+        client.release.set()
+        indexer.wait()
+        assert not indexer.busy
+        assert client.seen[0]["widget_manual"] == ("reading", 1, 1)
+        assert indexer.progress["widget_manual"] == ("embedding", 1, 1)
+        (doc,) = app.state.lib.documents()
+        assert (doc.name, doc.status, doc.embedded) == ("widget_manual", "ready", True)
+        assert indexer.note == "" and indexer.refused == []
+
+
+def test_indexer_refusals_without_a_failed_row(tmp_path):
+    with make_app(tmp_path) as app:
+        indexer = app.state.indexer
+        add_doc(app, "m", VOLTS)
+        add_doc(app, "m", SCAN)  # a refused replacement keeps the old file
+        add_doc(app, "copy", VOLTS)  # the same file under a second name
+        add_doc(app, "scan", SCAN)  # a new file refused: shown as a failed row instead
+        assert [name for name, _ in indexer.refused] == ["m", "copy"]
+        assert "already in the library as m" in indexer.refused[1][1]
+        docs = {d.name: d.status for d in app.state.lib.documents()}
+        assert docs == {"m": "ready", "scan": "failed"}
+
+
+def test_indexer_note_when_embedding_fails(tmp_path):
+    client = FakeClient()
+    with make_app(tmp_path, client) as app:
+        app.state.lib.set_settings(embed_model="fake-embed")
+        client.embed_fails = True
+        add_doc(app, "m", VOLTS)
+        assert "could not be built" in app.state.indexer.note
+        assert app.state.lib.documents()[0].status == "ready"
+        client.embed_fails = False
+        app.state.indexer.process()
+        app.state.indexer.wait()
+        assert app.state.indexer.note == ""
+        assert app.state.lib.documents()[0].embedded
+
+
+def test_indexer_survives_a_failing_job(tmp_path, monkeypatch):
+    with make_app(tmp_path) as app:
+        indexer = app.state.indexer
+
+        def broken(*args, **kwargs):
+            raise LibraryError("disk full")
+
+        monkeypatch.setattr(indexer.lib, "add", broken)
+        add_doc(app, "m", VOLTS)
+        assert indexer.note == "Indexing stopped: disk full"
+        monkeypatch.undo()
+        add_doc(app, "m", VOLTS)
+        assert [d.name for d in app.state.lib.documents()] == ["m"]
+
+
+def test_indexer_removes_one_or_all(tmp_path):
+    with make_app(tmp_path) as app:
+        for name in ("a", "b", "c"):
+            add_doc(app, name, make_pdf([[f"Document {name} talks about volts."]]))
+        app.state.indexer.remove("b")
+        app.state.indexer.wait()
+        assert [d.name for d in app.state.lib.documents()] == ["a", "c"]
+        app.state.indexer.remove(None)
+        app.state.indexer.wait()
+        assert app.state.lib.documents() == []
+        assert list((tmp_path / "data" / "pdfs").iterdir()) == []
+
+
+# First run
+
+
+def test_setup_states_and_panel(tmp_path):
+    client = FakeClient(models={"alpha-chat": ["completion"], "beta-embed": ["embedding"]})
+    with make_app(tmp_path, client) as app:
+        lib = app.state.lib
+
+        client.down = True
+        state = setup_state(lib)
+        assert (state.state, state.address) == ("down", "http://localhost:11434")
+        assert "is it running?" in state.error
+        html = render("_setup.html", setup=state)
+        assert "You can still search" in html and "Check again" in html
+        assert '<form method="get">' in html and "hx-disable" in html
+
+        client.down = False
+        state = setup_state(lib)
+        assert (state.state, state.installed) == ("choose", ["alpha-chat", "beta-embed"])
+        assert state.missing == ["chat", "embedding"]
+        html = render("_setup.html", setup=state)
+        assert "alpha-chat" in html and "beta-embed" in html and 'href="/settings"' in html
+        assert "Check again" not in html
+
+        lib.set_settings(chat_model="alpha-chat")
+        assert setup_state(lib).missing == ["embedding"]
+        lib.set_settings(embed_model="beta-embed")
+        assert setup_state(lib).state == ""
+        assert render("_setup.html", setup=setup_state(lib)).strip() == ""
+
+        client.models = {}
+        state = setup_state(lib)
+        assert state.state == "no-models"
+        html = render("_setup.html", setup=state)
+        assert f"ollama pull {DEFAULT_CHAT_MODEL}" in html
+        assert f"ollama pull {DEFAULT_EMBED_MODEL}" in html
+        assert "Check again" in html
+
+
+def test_setup_panel_escapes_ollama_text(tmp_path):
+    state = core.Setup("down", "http://x", "<script>alert(1)</script>")
+    html = render("_setup.html", setup=state)
+    assert "<script>" not in html and "&lt;script&gt;" in html
+
+
+# The local socket
+
+
+def test_bind_local_takes_the_next_free_port():
+    first = bind_local()
+    try:
+        host, port = first.getsockname()
+        assert host == "127.0.0.1"
+        with socket.create_connection(("127.0.0.1", port), timeout=5):
+            pass  # listening already, before any server runs
+        second = bind_local(port)
+        try:
+            assert second.getsockname()[1] > port
+        finally:
+            second.close()
+        with pytest.raises(LibraryError, match="all taken"):
+            bind_local(port, 1)
+    finally:
+        first.close()

@@ -1,0 +1,12 @@
+[
+  {
+    "name": "htmx.org",
+    "version": "2.0.11",
+    "file": "htmx.min.js",
+    "url": "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz",
+    "path_in_archive": "package/dist/htmx.min.js",
+    "archive_integrity": "sha512-Thx/WtpeOQqSrqBCw/A1cwGJGg4UrVa3+sW0GmrM3p4gJgO89ecH4qtbnyzDDWFvBTqjnIMCgELTNt636dtamA==",
+    "sha256": "d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717",
+    "license": "0BSD"
+  }
+]
