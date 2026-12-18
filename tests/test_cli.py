@@ -151,6 +151,63 @@ def test_cli_exit_codes(tmp_path, pdf, capsys):
     assert run(capsys, "add", str(scan), str(tmp_path / "missing.pdf"))[0] == 1
 
 
+def test_cli_add_passes_a_path_and_reports_progress(tmp_path, pdf, capsys, monkeypatch):
+    seen = []
+    original = Library.add
+    monkeypatch.setattr(
+        Library,
+        "add",
+        lambda self, source, *rest: seen.append(source) or original(self, source, *rest),
+    )
+    run(capsys, "settings", "--embed-model", "fake-embed")
+    assert main(["add", str(pdf)], FakeClient()) == 0
+    err = capsys.readouterr().err
+    assert seen == [pdf] and "widget_manual: reading 1/1" in err
+    assert "widget_manual: embedding 1/1" in err
+
+    code, out = run(capsys, "add", str(tmp_path))  # a folder cannot be read as a file
+    assert code == 1 and "refused:" in out and "Check the path." in out
+
+
+def test_cli_settings_max_pages(tmp_path, capsys):
+    pages = [[f"Page {n} says the widget {word} at once."] for n, word in enumerate("abc", 1)]
+    pdf = tmp_path / "three.pdf"
+    pdf.write_bytes(make_pdf(pages))
+    run(capsys, "add", str(pdf))
+    assert "Page limit: none" in run(capsys, "settings")[1]
+
+    code, out = run(capsys, "settings", "--max-pages", "2")
+    assert code == 0 and "Page limit: 2 pages" in out
+    assert "three  ready  2 pages" in run(capsys, "list")[1]  # read again under the limit
+
+    code, out = run(capsys, "settings", "--max-pages", "0")
+    assert code == 0 and "Page limit: none" in out
+    assert "three  ready  3 pages" in run(capsys, "list")[1]
+
+    code, out = run(capsys, "settings", "--max-pages", "-1")
+    assert code == 1 and "manual-assistant settings --max-pages 0" in out
+
+
+def test_cli_ask_and_search_do_not_index(tmp_path, pdf, capsys):
+    client = FakeClient([reply()])
+    lib = Library(tmp_path / "data", client)
+    lib.set_settings(chat_model="fake-chat", embed_model="fake-embed")
+    lib.add(pdf, pdf.name)  # read, but not embedded: not searchable yet
+    lib.close()
+
+    code, out = run(capsys, "search", "volts", client=client)
+    assert "still being indexed" in out and "manual-assistant add" in out
+    assert "Try other words" not in out
+    code, out = run(capsys, "ask", "How many volts?", client=client)
+    assert code == 1 and "still being indexed" in out and "manual-assistant add" in out
+    assert client.embed_calls == [] and client.chat_calls == []
+    assert "embedding" in run(capsys, "list", client=client)[1]
+
+    assert "widget_manual: unchanged" in run(capsys, "add", str(pdf), client=client)[1]
+    code, out = run(capsys, "ask", "How many volts?", client=client)
+    assert code == 0 and "12 volts." in out and "still being indexed" not in out
+
+
 @pytest.fixture
 def server(monkeypatch):
     """serve() up to the point it would run: the uvicorn config and the browser it opens."""
