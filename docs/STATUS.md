@@ -1111,8 +1111,8 @@ DELETE FROM vectors;
   q = np.asarray(self.embed_query(query), dtype=np.float64)
   # Not @: BLAS sums a row differently by where it sits, so equal rows (the same notice
   # page in two documents) could score apart; the Python loop scored them equal.
-  scores = (self.vectors * q).sum(axis=1)   # float32*float64 products are exact
-  return np.argsort(-scores, kind="stable")[:RANK_DEPTH].tolist()   # ties: lower index first
+  scores = (self.vectors * q).sum(axis=1)  # float32*float64 products are exact
+  return np.argsort(-scores, kind="stable")[:RANK_DEPTH].tolist()  # ties: lower index first
   ```
 - Each float32 × float32 product is exact in float64. The sum then differs from Python's compensated `sum()` by about 1e-16, and equal rows score exactly equal. Stable argsort on `-scores` sorts the same way as `(-score, i)`. Keyword search, `_fuse`, SURE_HITS and the constants are untouched.
 - `build_index` and `Cache` keep their signatures, and the evals change nowhere. Their only new requirement is numpy installed (CI step).
