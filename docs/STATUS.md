@@ -43,6 +43,7 @@ at the end of [PLAN.md](PLAN.md).
 - Stage 3: a replaced document is hidden from search while its new revision is embedded (no background swap).
 - Stage 3: embedding search is an elementwise multiply and row sum in float64 over a float32 matrix, not `@`, so exact ties keep the Python loop's order.
 - Stage 3: a changed page limit re-reads the documents it affects.
+- Stage 5: the viewer shows the one cited page; the browser's viewer has the whole document.
 - Stage 4: table reading is on by default with up to 4 spawned worker processes; pdfplumber is a core dependency, pinned below 0.12.
 - The Firefox citation check is dropped: Tyler does not use Firefox (relayed from a side chat during Stage 3).
 
@@ -1782,7 +1783,7 @@ Limitations and "What has changed since the snapshot" updated.
 
 ## Stage 5: check the source
 
-Branch `stage-5-viewer`. Status: in progress (resumed after the pause).
+Branch `stage-5-viewer`. Status: gates passed locally; draft pull request open, CI pending.
 
 ### Plan
 
@@ -2048,6 +2049,75 @@ A fresh reviewer checked the plan. These override it:
 15. Units: U1 (vendor and service) and U2 (viewer) are built by one agent in order; U3 (browser test, hostile test, CI) and U4 (docs) follow in parallel.
 16. Needs Tyler: AdGuard on this machine rewrites the app's CSP in Edge and Chrome (it adds `'unsafe-inline'` to style-src and its own host to connect-src, and injects a script on every page). Excluding `127.0.0.1` from AdGuard's filtering is Tyler's choice; the app cannot prevent it.
 
+### Build
+
+Three units: U1 and U2 by one agent in order (PDF.js 6.5.438 from the npm tarball, sha512
+checked against the registry and both files' SHA-256 against the planner's; `Library.answer()`;
+the viewer route, page, `viewer.js` and CSS), then U3 (browser test, hostile test, CI) and U4
+(docs) in parallel. Deviations kept: `enableScripting` does appear in `pdf.min.mjs` (13 times,
+all in the annotation layer, which the viewer never builds), so the test asserts it is absent
+from the worker and that `viewer.js` never touches `AnnotationLayer` or `enableScripting`; the
+worker policy is `core.STATIC_CSP`, on every `/static/` response; `findPassage` returns counts
+and `bestPage` picks the page; `viewer.js` points the plain link at the page it shows.
+
+### Review
+
+Three fresh reviewers (spec, bugs, security), each finding challenged by a refuter. Security:
+no finding. Confirmed: CCITT fax images (and JPX, JBIG2) are left blank by the viewer because
+PDF.js's no-wasm fallbacks are not shipped; CCITT is how most black-and-white scans are stored,
+so an OCR'd scan can show as a nearly blank page with its highlight. Fixed in the README's
+limits, which now name it and point to "Open in the browser's viewer"; shipping the fallbacks
+would mean widening the worker's policy, so it was not done. Refuted, two applied anyway
+because each is one line of README: the Chromium install for the browser test and the vendored
+licences (htmx 0BSD, PDF.js Apache-2.0). Refuted and not changed: the browser test does not
+check span geometry (the rotation rules were checked by screenshot on DS8626 p. 64); "part"
+and the load-failure path have no browser test (both are one expression and a caught error);
+a cited page past the end of a replaced document shows the generic fallback.
+
+### Real run
+
+Prototype and build checks in Playwright's Chromium headless shell 161.0.8219.4 against the
+real app (FakeClient, temporary folder): prose highlighted on page 2; a ruled table chunk
+spanning pages 1-2, page 2 chosen; DS8626 p. 64 (rotated page, real ST table) "Part of the
+passage is highlighted on page 64." with 27 spans on rows PA0-PA2 (screenshot checked); a
+missing passage gives the not-found message. 0 CSP violations. From inside the viewer:
+`fetch('/')` blocked by connect-src, `POST /library/remove` blocked, `window.open('/')` null.
+
+App in the desktop app's browser pane, Stage 3/4 temporary folder, `qwen2.5:7b`: "What are the
+alternate functions of pin PA2?" answered citing `DS8626 p. 64 · Table 9. Alternate function
+mapping` (link `/source/6/0`, with "Open in the browser's viewer" beside it). The viewer
+showed "Part of the passage is highlighted on page 64.", 27 spans marked from "Port A PA0",
+the plain link `/pdf?name=DS8626#page=64`, and only the expected console warning about
+`allow-scripts` with `allow-same-origin` (extra end-to-end check: pass).
+
+### Gates
+
+```
+> REQUIRE_BROWSER=1 pytest
+276 passed, 1 warning
+> ruff check .
+All checks passed!
+> ruff format --check .
+48 files already formatted
+> python evals/run_evals.py keyword-check
+keyword recall@5: 32/37 = 0.865 (floor 0.86)
+missed: s01 s04 r01 r02 b03
+```
+
+The 4 browser tests ran (not skipped). Every Build and Done-when item is demonstrated: PDF.js
+vendored at a pinned version with its SHA-256 in `vendor.json` and served by the app
+(`test_web_core`); a citation opens the viewer at the cited page with the passage highlighted,
+and a passage not found opens the page without a highlight and says so (`test_web_browser`,
+real run); PDF.js scripting and eval off, the viewer unable to reach state-changing routes, the
+CSP intact (`test_web_viewer`, `test_web_core`, the probes above); the plain link kept as
+"Open in the browser's viewer"; the browser test clicks a citation and finds the highlight on
+the cited page; the hostile-text test covers the viewer page.
+
+Notes for Stage 6's SECURITY.md: the viewer's CSP and sandbox, the worker's `default-src
+'none'`, PDF.js parsing untrusted PDFs in a worker that can fetch nothing, the PDF.js upgrade
+steps (archive integrity, file hashes, eval greps, the text-span count guard, the browser
+test), and that local filtering proxies such as AdGuard can rewrite the CSP.
+
 ## Stage 6: install and upgrade
 
 Branch `stage-6-install`. Status: not started.
@@ -2060,5 +2130,6 @@ Branch `stage-7-cleanup`. Status: not started.
 
 - AdGuard on this machine rewrites the app's Content-Security-Policy in Edge and Chrome and injects a script into every page. Exclude `127.0.0.1` from its filtering if you want the policy as the app sends it.
 - Add RM0090 through the app (Tyler said he would). Steps in `docs/MANUAL-CHECKS.md`.
+- Open a citation in Edge and check the highlight by eye. Steps in `docs/MANUAL-CHECKS.md`.
 - Drag and drop a PDF onto the Library drop zone by hand (the browser pane could only set the
   file input). Steps in `docs/MANUAL-CHECKS.md`.
