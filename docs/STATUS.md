@@ -37,7 +37,7 @@ at the end of [PLAN.md](PLAN.md).
 
 ## Stage 1: library and settings
 
-Branch `stage-1-library`. Status: in progress.
+Branch `stage-1-library`. Status: gates passed locally; draft pull request open, CI pending.
 
 ### Plan
 
@@ -442,6 +442,65 @@ A fresh reviewer checked the merged plan against the spec and CLAUDE.md. These o
 14. Dropped: `pdf_path` (Stage 2 adds it), test 17 (the real run proves the console script), the `nomic-embed-text:alt` half of test 26. `library.py` reads `index.CHUNKER_VERSION` through the module, so test 12 patches one name.
 15. Recorded for Stage 2, no Stage 1 code: `ask()` will need a stage callback; `set_settings(embed_model=...)` needs a later `process()` (docstring says so); history citations name a document, not a revision, so Stage 2 decides whether to store the sha with them.
 16. Every real-run check uses `--data <temp folder>` or `MANUAL_ASSISTANT_DATA`, never the real data folder.
+
+### Build
+
+Three units, each in its own worktree, integrated by cherry-pick with pytest and ruff after each:
+the service (`library.py`, `Cache.remove/embedded`, `OllamaClient.capabilities` and
+`context_tokens`, `FakeClient`, `conftest.py`, tests), the docs (README, CLAUDE.md), then the
+command line (`__main__.py`, console script, `test_cli.py`). Deviations the units reported and kept:
+`models` exits 1 when Ollama cannot be asked; `process()`'s reason goes to stderr; `list` and
+`add` never call `/api/tags`.
+
+### Review
+
+Two fresh reviewers (spec, bugs), each finding challenged by a refuter. Fixed (5 confirmed):
+re-adding a file whose stored PDF was lost reported "unchanged" and left it lost; the orphan
+sweep in `process()` could delete the new PDF of a replacing `add()` running in another process
+(two reviewers found it); a hard kill could leave a document in "embedding" for good; a document
+with no chunks turned off hybrid search for the whole library; `ask`'s keyword-only note was not
+asserted. Each fix has a test that fails without it. Refuted and not changed: `reindex()` drops the
+document's vectors for every model (it is an explicit rebuild, not a model switch); "no test
+proves the CLI builds vectors after a model change" (the service test covers the rule, and
+`search`/`ask` run `process()` first).
+
+### Real run
+
+`manual-assistant` (console script) with `MANUAL_ASSISTANT_DATA` set to a temporary folder:
+
+- `add data/docs/ES0182.pdf` from `%TEMP%`: 45 pages, 112 chunks, embedded with
+  `qwen3-embedding:0.6b` (pre-selected because it is installed).
+- `list` from `C:\` in a new process: `ES0182  ready  45 pages, 112 chunks, vectors: yes`.
+- `ask "Why does my I2C bus stay busy after a reset?"` from `C:\` with `qwen2.5:7b`: answered in
+  9.5 s, citing `ES0182 p. 23 · Start cannot be generated after a misplaced Stop`
+  (the extra end-to-end check: pass).
+- `settings --ollama-url http://127.0.0.1:9`, then `ask`: "The embedding request failed (could
+  not reach Ollama ...), so search is by keyword only", the passages message with the hint, the
+  passages with pages, exit 0.
+- `remove ES0182`: "The library is empty", `pdfs/` has 0 files.
+
+### Gates
+
+```
+> pytest
+89 passed in 2.26s
+> ruff check .
+All checks passed!
+> ruff format --check .
+30 files already formatted
+> python evals/run_evals.py keyword-check
+keyword recall@5: 31/37 = 0.838 (floor 0.83)
+missed: s01 s04 r01 r02 b01 b03
+```
+
+No test calls a model server: `tests/conftest.py` replaces `urllib.request.urlopen` with a
+failure for every test, and `test_client.py` patches its own.
+
+Every Build and "Done when" item is demonstrated: items 1-8 by `tests/test_library.py` and
+`tests/test_cli.py` (same name with different content, removal deleting chunks, vectors and file,
+migrations applied in order, history after removal, each model-choice rule with `fake-*`,
+`other-embed` and `mystery-embed` names) and by the real run above. README says the library
+starts empty and the old `data/index.sqlite` is not imported.
 
 ## Stage 2: the app
 
