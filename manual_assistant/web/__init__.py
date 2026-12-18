@@ -81,6 +81,10 @@ def bind_local(first: int = PORT, count: int = PORTS) -> socket.socket:
         if sys.platform == "win32":
             # Without it Windows lets another program bind the same port alongside.
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            # Lets a restart reuse the port while the last run's connections sit in TIME_WAIT;
+            # a live listener still refuses the bind.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(("127.0.0.1", port))
         except OSError:

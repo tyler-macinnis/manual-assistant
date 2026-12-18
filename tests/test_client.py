@@ -1,5 +1,7 @@
+import http.server
 import io
 import json
+import threading
 import urllib.error
 import urllib.request
 
@@ -83,3 +85,38 @@ def test_a_system_proxy_never_sees_a_request(monkeypatch):
     with pytest.raises(AIError, match="could not reach Ollama"):
         OllamaClient("http://ollama.test:11434").list_models()
     assert hosts == ["ollama.test:11434"]
+
+
+def test_a_redirect_is_refused_not_followed(monkeypatch):
+    # A 3xx from the Ollama address must not send a request anywhere else.
+    seen = []
+
+    class Elsewhere(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "14")
+            self.end_headers()
+            self.wfile.write(b'{"models": []}')
+
+    other = http.server.HTTPServer(("127.0.0.1", 0), Elsewhere)
+
+    class Ollama(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{other.server_port}/api/tags")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    first = http.server.HTTPServer(("127.0.0.1", 0), Ollama)
+    for server in (first, other):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(client, "_open", REAL_OPEN)
+    try:
+        with pytest.raises(AIError, match="HTTP 302"):
+            OllamaClient(f"http://127.0.0.1:{first.server_port}").list_models()
+    finally:
+        for server in (first, other):
+            server.shutdown()
+            server.server_close()
+    assert seen == []

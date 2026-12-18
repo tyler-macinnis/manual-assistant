@@ -21,8 +21,16 @@ CHAT_TIMEOUT = 300.0
 # Ollama's default context would silently cut off the retrieved excerpts.
 CONTEXT_TOKENS = 8192
 
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would send a request to an address the user never set."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None  # the 3xx surfaces as an HTTPError, then as an AIError
+
+
 # No proxy, not even the system's: document text goes only to the Ollama address in Settings.
-_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+_open = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect).open
 
 
 class AIError(Exception):

@@ -71,10 +71,14 @@ def save(
     except ValueError:
         tokens = context_tokens  # set_settings refuses it with the message that names the fix
     with locked(request) as lib:
+        # "(none)" for a model never chosen keeps it unchosen, so an installed default can
+        # still be suggested once Ollama answers; storing "" would rule that out for good.
+        chat = None if not chat_model and lib._get("chat_model") is None else chat_model
+        embed = None if not embed_model and lib._get("embed_model") is None else embed_model
         try:
             lib.set_settings(
-                chat_model=chat_model,
-                embed_model=embed_model,
+                chat_model=chat,
+                embed_model=embed,
                 ollama_url=ollama_url,
                 context_tokens=tokens,
             )

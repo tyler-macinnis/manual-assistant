@@ -37,6 +37,7 @@ def _status(request: Request) -> dict:
 
 @router.get("/library")
 def library(request: Request) -> Response:
+    status = _status(request)  # before the table: a job ending in between leaves it polling
     with locked(request) as lib:
         docs = lib.documents()
     # The service's wording is for the command line; here the fix is the button beside it.
@@ -47,7 +48,7 @@ def library(request: Request) -> Response:
         docs=docs,
         note=note,
         limit_mb=core.UPLOAD_LIMIT // (1024 * 1024),
-        **_status(request),
+        **status,
     )
 
 

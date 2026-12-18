@@ -153,9 +153,15 @@ form { margin: 0.5rem 0; }
   background: var(--surface);
   text-align: center;
   font-weight: 400;
+  position: relative;
 }
 .dropzone:hover, .dropzone:focus-within { border-color: var(--accent); }
 .dropzone input[type="file"] { display: block; margin: 0.75rem auto 0; max-width: 100%; }
+/* A browser fills a file input only from a drop on the input itself, so the input covers the
+   whole zone; elsewhere a dropped PDF would replace the page. */
+.dropzone input[type="file"] {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer;
+}
 
 /* Asking: the stages while a question is answered */
 

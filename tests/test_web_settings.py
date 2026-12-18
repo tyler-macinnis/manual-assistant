@@ -196,3 +196,18 @@ def test_settings_says_ollama_answers_and_what_it_has(tmp_path):
     with make_app(tmp_path, client) as app, browser(app) as c:
         page = c.get("/settings").text
     assert f"Ollama answers at {OLLAMA_URL} and has 2 models installed." in page
+
+
+def test_saving_while_ollama_is_down_keeps_the_suggestions(tmp_path):
+    # First run: Ollama is not reachable, so the pickers offer only "(none)" and the user
+    # saves just a corrected address. Once Ollama answers, the installed defaults are chosen.
+    client = FakeClient(
+        models={DEFAULT_CHAT_MODEL: ["completion"], DEFAULT_EMBED_MODEL: ["embedding"]}
+    )
+    client.down = True
+    with make_app(tmp_path, client) as app, browser(app) as c:
+        form = {**FORM, "chat_model": "", "embed_model": ""}
+        assert c.post("/settings", data=form, follow_redirects=False).status_code == 303
+        client.down = False
+        chosen = app.state.lib.settings()
+    assert (chosen.chat_model, chosen.embed_model) == (DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL)
