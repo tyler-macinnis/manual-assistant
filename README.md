@@ -34,8 +34,8 @@ flowchart TD
 
 | Step | Where |
 | --- | --- |
-| Ingestion: outline, then heading-like lines, then overlapping chunks; tables kept together where they fit; scans refused; 300-page cap | [manual_assistant/ingest.py](manual_assistant/ingest.py) |
-| Hybrid retrieval and the SQLite cache | [manual_assistant/index.py](manual_assistant/index.py) |
+| Ingestion: outline, then heading-like lines, then overlapping chunks; tables kept together where they fit; scans refused; no page limit unless you set one | [manual_assistant/ingest.py](manual_assistant/ingest.py) |
+| Hybrid retrieval (BM25 in Python, embedding search in numpy) and the SQLite cache | [manual_assistant/index.py](manual_assistant/index.py) |
 | Answering, citation validation, notices | [manual_assistant/answer.py](manual_assistant/answer.py) |
 | `LLMClient` protocol and the Ollama client (standard library only) | [manual_assistant/client.py](manual_assistant/client.py) |
 | The library: data folder, stored PDFs, settings, history | [manual_assistant/library.py](manual_assistant/library.py) |
@@ -77,6 +77,12 @@ python scripts/fetch_docs.py
 manual-assistant add data/docs/DS8626.pdf data/docs/ES0182.pdf
 ```
 
+Progress shows on the Library page while a document is read and embedded. If you close the
+app, start it again and indexing resumes from the last saved batch. Documents of any length
+are read; to cap the pages read from each PDF, set a page limit on the Settings page or with
+`manual-assistant settings --max-pages N` (`0` means no limit). A library from the earlier
+stage re-reads documents that were capped at 300 pages.
+
 One upload is limited to 500 MB in total, so add several large PDFs a few at a time. Run
 one `serve` per data folder: a second one, or the command line adding documents while the
 app indexes, can index a document twice or show a stale status until the work finishes.
@@ -87,6 +93,7 @@ From the command line:
 manual-assistant add data/docs/DS8626.pdf data/docs/ES0182.pdf
 manual-assistant list
 manual-assistant settings --chat-model qwen2.5:7b --embed-model qwen3-embedding:0.6b
+manual-assistant settings --max-pages 400
 manual-assistant ask "Why does my I2C bus stay busy after a reset?"
 manual-assistant search "I2C busy flag" -k 5
 manual-assistant remove ES0182
@@ -99,7 +106,9 @@ Linux). It **starts empty**. The old `data/index.sqlite` is the evals' cache; it
 imported.
 `--data DIR` (before the command) or the `MANUAL_ASSISTANT_DATA` environment variable
 chooses another folder. The same file added twice changes nothing, and a different file
-added under an existing name replaces it. `python -m manual_assistant` works the same way.
+added under an existing name replaces it. `ask` and `search` never index: `add` reads a
+document, and if it stops before the embedding finishes, `manual-assistant add FILE.pdf`
+again resumes it. `python -m manual_assistant` works the same way.
 
 ### The documents
 
@@ -171,6 +180,12 @@ answer.
   history of questions in it.
 - The Streamlit page is replaced by a local web app (`manual-assistant serve`) on the same
   library.
+- Long documents are read in full. DS8626 and ES0182 are under 300 pages, so their chunks are
+  unchanged; a test and a run showed it.
+- Embedding search uses numpy. A test shows it ranks exactly as the Python loop did.
+- Indexing runs in the background, saves vectors batch by batch and resumes after a restart.
+  A document joins search when it is read and embedded, and a replaced document is hidden
+  until its new revision is embedded.
 - The prompt, chunking and ranking have not been re-measured since, and the evals are not
   re-run when they change. Use `evals/run_evals.py` to compare models yourself.
 
@@ -264,9 +279,17 @@ value. If st.com cannot be reached, that job is skipped, not failed.
   points at retrieved chunks, not that the model read them right.
 - Revision-history and contents pages are not indexed, so questions about what
   changed between revisions are not answered.
-- Only the first 300 pages of a document are indexed.
-- Search is pure Python over every chunk: fine for a handful of manuals, not
-  for a document library.
+- Documents of any length are read; a page limit can be set in Settings or with
+  `manual-assistant settings --max-pages N`.
+- Every chunk and vector is held in memory, so it is sized for a few thousand pages, not a
+  large document library. `python scripts/benchmark.py`, measured on the development laptop
+  on 2026-12-18:
+
+  ```text
+  indexed 2001 pages, 6003 chunks in 6.4 s (made-up vectors of 1024 numbers)
+  ready to answer: 0.42 s in process, 0.77 s from a cold start (target 3 s)
+  search: median 18 ms, slowest 19 ms (target 200 ms, query embedding not counted)
+  ```
 
 ## How it was built
 

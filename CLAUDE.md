@@ -31,6 +31,8 @@ ruff format .                         # ...and on unformatted code (line length 
 manual-assistant serve                # the app on 127.0.0.1:8765 (next free port), opens the browser
 manual-assistant add FILE.pdf ...     # also: list, remove NAME, search QUERY, models, settings
 manual-assistant ask "question"
+manual-assistant settings --max-pages N   # pages read per PDF; 0 = no limit (the default)
+python scripts/benchmark.py           # times 2,000 pages in a temp folder; no model server
 manual-assistant settings --chat-model qwen2.5:7b   # "none" unsets a model
 # --data DIR (before the command) or MANUAL_ASSISTANT_DATA picks the data folder;
 # python -m manual_assistant works the same
@@ -49,8 +51,8 @@ One pipeline, five modules in `manual_assistant/`:
 1. `ingest.py`: PDF bytes to `Chunk`s. Section boundaries come from the PDF outline, else from
    heading-like lines, else fixed-size overlapping splits. Contents and revision-history pages
    are dropped on purpose.
-2. `index.py`: `Index` does BM25 keyword search, embedding search and their fusion, all in pure
-   Python. `Cache` is the SQLite file that stores chunks per PDF and vectors per PDF and
+2. `index.py`: `Index` does BM25 keyword search, embedding search and their fusion. BM25 is pure
+   Python; embedding search is numpy. `Cache` is the SQLite file that stores chunks per PDF and vectors per PDF and
    embedding model.
 3. `answer.py`: `ask()` retrieves, prompts the chat model for JSON, and validates that every
    cited chunk id was actually retrieved. One retry, then the fixed `NOT_FOUND` answer.
@@ -59,6 +61,10 @@ One pipeline, five modules in `manual_assistant/`:
    Windows): `library.sqlite` with `PRAGMA user_version` migrations, the PDFs stored by
    SHA-256, the settings and the question history. `add` reads a PDF; `process()` is the only
    place documents are re-read or embedded; `search` and `ask` never embed documents.
+   Statuses are queued, reading, embedding, ready and failed. `chunk_vectors` is saved batch by
+   batch, keyed by sha, chunker version, `model|prefix` and the first chunk of the batch, so
+   an interrupted embedding resumes. The in-memory `Index` per model is cached and keyed from
+   SQLite, read in one snapshot because the indexer commits batches meanwhile.
 
 Front ends call only `Library`: `manual_assistant/__main__.py` (command line) and the app in
 `manual_assistant/web/`, which `manual-assistant serve` starts:
@@ -69,7 +75,8 @@ Front ends call only `Library`: `manual_assistant/__main__.py` (command line) an
 - `core.py`: `Guard`, the outermost ASGI layer (Host, method, Origin, size, the CSRF header on
   uploads, and the security headers with `CSP`); `check_csrf`, the app-wide dependency for
   urlencoded forms; the Jinja templates; `Indexer`, one thread that adds, removes and embeds
-  in order; `setup_state()` for the first-run panel.
+  in order (`remove()` and `stop()` cut embedding at the next batch; uploads are streamed to
+  `uploads/` under random names); `setup_state()` for the first-run panel.
 - `ask_page.py` (Ask, polled job stages, History), `library_page.py` (upload, status, remove,
   the PDF route), `settings_page.py` (model pickers with Test).
 - `templates/` (Jinja) and `static/`: `app.css` and the vendored `htmx.min.js`, whose version,
@@ -121,18 +128,24 @@ them.
 
 **Cache keys.** Chunk ids are `"{doc name}:{n}"`, and the cache keeps one document per name.
 Bump `CHUNKER_VERSION` in `ingest.py` whenever chunking output changes, or old chunks will be
-served from the cache. Vectors are keyed by embedding model and its document prefix. A change
+served from the cache. Vectors are keyed by sha, chunker version, embedding model and its document prefix, and
+saved per batch with the batch's first chunk. `Cache` and its `vectors` table stay for the
+evals. A change
 to the stored data ships with the code that upgrades an existing data folder by itself or
 rebuilds it automatically, so the user never has to delete anything. A schema change to
 `library.sqlite` is a new step appended to `MIGRATIONS`; old steps are never edited. The same
 file under two names is refused. Re-chunking from the stored PDFs after a `CHUNKER_VERSION`
 bump is automatic.
 
+**Embedding search ranks exactly as the Python loop did.** `tests/test_index.py` keeps the loop
+as the reference. The numpy search is an elementwise multiply and row sum in float64: BLAS `@`
+splits exact ties by row position and would reorder them.
+
 **The ST documents are never committed.** They are ST's copyright. `docs.json` pins each by
 URL, revision and SHA-256; `data/` is git-ignored. The evals refuse a file that does not match
 its pin, because the expected page numbers belong to the pinned revision.
 
-**Dependencies.** A new dependency is allowed when its pull request says why it is needed and
+**Dependencies.** numpy is core. A new dependency is allowed when its pull request says why it is needed and
 its license permits MIT distribution. Vendored JavaScript counts, and the app serves it itself,
 never from a CDN. Anything heavy (an ML runtime, or a system binary such as Tesseract) is an
 optional extra.
