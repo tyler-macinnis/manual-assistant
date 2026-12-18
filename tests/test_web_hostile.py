@@ -16,7 +16,7 @@ from manual_assistant.web import core
 
 from .fakes import FakeClient
 from .pdfgen import make_pdf
-from .web import browser, make_app
+from .web import BASE, browser, make_app
 
 STRINGS = (
     "<script>alert(1)</script>",
@@ -26,10 +26,14 @@ STRINGS = (
 )
 HOSTILE = " ".join(STRINGS)
 MARKERS = ("alert(1)", 'hx-get="/x"', "http://x")  # one of them is in every hostile text
-# Every page and fragment the app serves with text in it; {job} is the question's job id.
+# Every page and fragment the app serves with text in it; {job} is the question's job id and
+# {answer} its saved answer's id. The source viewer needs a citation, so a failed ask has none.
+SOURCE = "/source/{answer}/0"
 PAGES = ["/", "/?job={job}", "/ask/{job}", "/history", "/library", "/library/status", "/settings"]
 TEST = "POST /settings/test"
-ESCAPED_ON = ("/?job={job}", "/ask/{job}", "/history", "/library")
+ESCAPED_ON = ("/?job={job}", "/ask/{job}", "/history", "/library", SOURCE)
+HTMX = {"src": "/static/htmx.min.js"}
+VIEWER = {"type": "module", "src": "/static/viewer.js"}
 
 TITLE = "1 Ratings " + HOSTILE
 CAUTION = "Caution: " + HOSTILE
@@ -118,7 +122,9 @@ def visit(tmp_path, client: Hostile) -> tuple[dict, str]:
         app.state.indexer.refused.append((REFUSED, REFUSED))
         try:
             assert app.state.indexer.busy
-            seen = {path: c.get(path.format(job=job_id)) for path in PAGES}
+            pages = PAGES + [SOURCE] * bool(job.answer.citations)
+            ids = {"job": job_id, "answer": job.answer.id}
+            seen = {path: c.get(path.format(**ids)) for path in pages}
             form = {"test": "chat", "chat_model": CHAT, "embed_model": EMBED}
             form |= {"ollama_url": OLLAMA_URL, "context_tokens": "8192"}
             seen[TEST] = c.post("/settings/test", data=form)
@@ -140,7 +146,9 @@ def test_hostile_text_is_escaped_and_inert_on_every_page(tmp_path, fail, placed)
     shown = ""
     for path, r in seen.items():
         assert r.status_code == 200, path
-        assert r.headers["content-security-policy"] == core.CSP, path
+        viewer = path == SOURCE
+        csp = core.VIEWER_CSP.format(host=BASE.removeprefix("http://")) if viewer else core.CSP
+        assert r.headers["content-security-policy"] == csp, path
         page = Page(r.text)
         shown += "".join(text for text, _ in page.texts)
         if path in ESCAPED_ON:
@@ -150,7 +158,7 @@ def test_hostile_text_is_escaped_and_inert_on_every_page(tmp_path, fail, placed)
         for tag, attrs, ancestors in page.elements:
             assert tag != "img", path
             if tag == "script":
-                assert attrs == {"src": "/static/htmx.min.js"}, path
+                assert attrs == (VIEWER if viewer else HTMX), path
             for name, value in attrs.items():
                 assert not name.startswith("on") and name != "style", (path, name)
                 # A form value is sent back as typed, never fetched: a model name lands there.
@@ -170,6 +178,17 @@ def test_hostile_text_is_escaped_and_inert_on_every_page(tmp_path, fail, placed)
 
     for text in placed:  # each hostile text did reach a page, so the checks above saw it
         assert text in shown, text
+
+    # The viewer runs PDF.js on an untrusted PDF, so it holds no token, but it does show the
+    # cited section's title, its lines and the document's name, all hostile here.
+    if fail:
+        assert SOURCE not in seen
+    else:
+        source = seen[SOURCE].text
+        assert token not in source
+        shown = "".join(text for text, _ in Page(source).texts)
+        for text in ("Ratings " + HOSTILE, CAUTION, NAME):
+            assert text in shown, text
 
 
 def test_a_hostile_upload_name_names_no_file(tmp_path, monkeypatch):
