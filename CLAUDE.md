@@ -19,7 +19,7 @@ The application is being built from `docs/PLAN.md`, one stage per branch and pul
 Development is on Windows (PowerShell); the virtual environment is `.venv`.
 
 ```powershell
-pip install -e ".[ui,dev]"            # deps, plus the manual-assistant command
+pip install -e ".[dev]"               # deps, plus the manual-assistant command
 
 pytest                                # needs no network, no Ollama, no ST files
 pytest tests/test_index.py::test_plural_matches_singular
@@ -28,7 +28,7 @@ pytest -k notice
 ruff check --fix .                    # CI fails on lint findings...
 ruff format .                         # ...and on unformatted code (line length 100)
 
-streamlit run app.py                  # the UI; needs Ollama running
+manual-assistant serve                # the app on 127.0.0.1:8765 (next free port), opens the browser
 manual-assistant add FILE.pdf ...     # also: list, remove NAME, search QUERY, models, settings
 manual-assistant ask "question"
 manual-assistant settings --chat-model qwen2.5:7b   # "none" unsets a model
@@ -60,14 +60,28 @@ One pipeline, five modules in `manual_assistant/`:
    SHA-256, the settings and the question history. `add` reads a PDF; `process()` is the only
    place documents are re-read or embedded; `search` and `ask` never embed documents.
 
-Front ends: `manual_assistant/__main__.py` (command line) calls only `Library`. `app.py`
-(Streamlit) and the evals still use `Cache` and `build_index` on `data/index.sqlite`, a
-separate cache that the library does not import.
+Front ends call only `Library`: `manual_assistant/__main__.py` (command line) and the app in
+`manual_assistant/web/`, which `manual-assistant serve` starts:
+
+- `__init__.py`: `create_app()` opens three `Library` objects on one folder (page requests,
+  the indexer, asking), so neither indexing nor a chat call holds the lock pages take.
+  `serve()` binds through `bind_local()`.
+- `core.py`: `Guard`, the outermost ASGI layer (Host, method, Origin, size, the CSRF header on
+  uploads, and the security headers with `CSP`); `check_csrf`, the app-wide dependency for
+  urlencoded forms; the Jinja templates; `Indexer`, one thread that adds, removes and embeds
+  in order; `setup_state()` for the first-run panel.
+- `ask_page.py` (Ask, polled job stages, History), `library_page.py` (upload, status, remove,
+  the PDF route), `settings_page.py` (model pickers with Test).
+- `templates/` (Jinja) and `static/`: `app.css` and the vendored `htmx.min.js`, whose version,
+  source and SHA-256 are in `vendor.json`. There is no JavaScript of our own.
+
+The evals still use `Cache` and `build_index` on `data/index.sqlite`, a separate cache that
+the library does not import.
 
 Tests never touch Ollama: `tests/fakes.py` is a deterministic `LLMClient`, and
 `tests/pdfgen.py` builds small PDFs in memory. `tests/conftest.py` points every test at a
-temporary data folder and blocks network calls. `tests/test_app.py` runs the real Streamlit
-page headlessly with that fake.
+temporary data folder and blocks network calls. `tests/web.py` runs the app on such a folder
+with that fake, through FastAPI's `TestClient`.
 
 ## Rules that span files
 
@@ -80,15 +94,16 @@ covers every new path: streaming, partial output and API responses carry model t
 
 - In the prompt: chunk text and titles go through `_defuse` so a document cannot close its own
   `<excerpt>` tag.
-- On screen: Streamlit renders Markdown, and a Markdown image is fetched from any address. In
-  `app.py`, anything derived from a PDF or the model must go through `plain()` before
-  `st.write`, `st.warning`, an expander label, or any other Markdown call. `st.text` is safe.
-  `tests/test_app.py` fails if one of the existing call sites loses it.
+- On screen: Jinja autoescape stays on, with no `|safe`, `Markup` or `{% autoescape %}`
+  anywhere. Every element that holds text from a PDF, the model or Ollama (answers, document
+  names, warnings, errors, refusals, model names) sits inside an `hx-disable` container, so
+  htmx ignores any attribute in it; a polled element carries `hx-get` itself and wraps its
+  content in an `hx-disable` child. `tests/test_web_hostile.py` fails if one loses either.
 - On the command line: everything printed goes through `_plain()` in `__main__.py`, which drops
   control characters such as terminal escapes.
-- On every new surface (HTML templates, the JSON API, an MCP tool): escape it for that
-  surface, as `plain()` does for Markdown in `app.py`, and give the surface a test like
-  `tests/test_app.py` that feeds it hostile text.
+- On every new surface (a new page, a JSON API, an MCP tool): escape it for that surface, as
+  autoescape and `hx-disable` do for the pages, and give the surface a test like
+  `tests/test_web_hostile.py` that feeds it hostile text.
 
 **The published eval numbers are a dated snapshot.** They were measured on 2026-12-11 with
 the models named beside them. The app does not recommend a model: the user picks one in
@@ -122,9 +137,13 @@ its license permits MIT distribution. Vendored JavaScript counts, and the app se
 never from a CDN. Anything heavy (an ML runtime, or a system binary such as Tesseract) is an
 optional extra.
 
-**Localhost only.** Every server the app starts binds to `localhost`, as Streamlit does in
-`.streamlit/config.toml`. Only the optional team server (roadmap Phase 9) may listen wider, and
-only with authentication on.
+**Localhost only.** Every server the app starts binds to `127.0.0.1`: `serve` takes its socket
+from `bind_local()` and has no host option. A page on any site can still send requests to it,
+so `Guard` refuses a Host that is not `127.0.0.1` or `localhost` and a POST whose Origin is not
+the app, and every POST carries the process's CSRF token (a hidden field, or the header htmx
+sends). The app makes no outbound request except to the Ollama address in Settings;
+`tests/test_web_outbound.py` checks it. Only the optional team server (roadmap Phase 9) may
+listen wider, and only with authentication on.
 
 ## Conventions
 

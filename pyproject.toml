@@ -18,7 +18,6 @@ dependencies = [
 manual-assistant = "manual_assistant.__main__:main"
 
 [project.optional-dependencies]
-ui = ["streamlit>=1.40"]
 # Ruff is held to one minor version: a new one can change how the formatter lays code out.
 # httpx runs FastAPI's TestClient.
 dev = ["pytest>=8", "ruff>=0.17,<0.18", "httpx>=0.29"]

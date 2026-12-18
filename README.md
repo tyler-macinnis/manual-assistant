@@ -39,7 +39,7 @@ flowchart TD
 | Answering, citation validation, notices | [manual_assistant/answer.py](manual_assistant/answer.py) |
 | `LLMClient` protocol and the Ollama client (standard library only) | [manual_assistant/client.py](manual_assistant/client.py) |
 | The library: data folder, stored PDFs, settings, history | [manual_assistant/library.py](manual_assistant/library.py) |
-| Streamlit UI / command line | [app.py](app.py) / [manual_assistant/\_\_main\_\_.py](manual_assistant/__main__.py) |
+| The app (FastAPI, Jinja templates, vendored htmx) / command line | [manual_assistant/web/](manual_assistant/web/) / [manual_assistant/\_\_main\_\_.py](manual_assistant/__main__.py) |
 
 ## Run it
 
@@ -48,21 +48,38 @@ Needs Python 3.12+ and [Ollama](https://ollama.com/download).
 ```powershell
 python -m venv .venv
 .venv\Scripts\activate
-pip install -e ".[ui,dev]"
+pip install -e ".[dev]"     # or "." without the test tools
 ollama pull qwen2.5:7b
 ollama pull qwen3-embedding:0.6b
-python scripts/fetch_docs.py
-streamlit run app.py
+manual-assistant serve
 ```
 
-`pip install -e` also provides the `manual-assistant` command.
-
-On Windows, double-clicking `run.bat` starts the app, and creates `.venv` first
+`manual-assistant serve` starts the app on this computer only and opens
+http://127.0.0.1:8765 in your browser (the next free port if 8765 is taken). Ctrl+C stops
+it. On Windows, double-clicking `run.bat` does the same, and installs into `.venv` first
 if it is missing.
 
-In the app, click **Load the ST documents** or upload your own PDFs, then ask.
-The first load reads and embeds the PDFs; later loads come from
-`data/index.sqlite`. The app has not changed: it keeps its own pickers and its own cache.
+On the first run the app says whether Ollama answers and which models it has. With no
+models, it shows the `ollama pull` commands and a **Check again** button. Choose the chat
+and embedding models on the **Settings** page, where **Test** sends each one small request.
+The app works before that: without a chat model a question returns the matching passages
+and their pages.
+
+Add PDFs on the **Library** page by dropping them on the upload area or choosing them. It
+shows each document's progress, pages, chunks and warnings, and the files it refused and
+why. Then ask on the **Ask** page. Each citation opens the PDF at the cited page in a new
+tab, and **History** keeps every answer.
+
+For the ST demo, download the two pinned documents and add them:
+
+```powershell
+python scripts/fetch_docs.py
+manual-assistant add data/docs/DS8626.pdf data/docs/ES0182.pdf
+```
+
+One upload is limited to 500 MB in total, so add several large PDFs a few at a time. Run
+one `serve` per data folder: a second one, or the command line adding documents while the
+app indexes, can index a document twice or show a stale status until the work finishes.
 
 From the command line:
 
@@ -76,9 +93,10 @@ manual-assistant remove ES0182
 manual-assistant models --test
 ```
 
-`manual-assistant` keeps a library per user, under `%LOCALAPPDATA%\manual-assistant` on
-Windows (the usual user data folder on macOS and Linux). It **starts empty**. The old
-`data/index.sqlite` is the cache of the Streamlit page and the evals; it is not imported.
+The app and the command line share one library per user, under
+`%LOCALAPPDATA%\manual-assistant` on Windows (the usual user data folder on macOS and
+Linux). It **starts empty**. The old `data/index.sqlite` is the evals' cache; it is not
+imported.
 `--data DIR` (before the command) or the `MANUAL_ASSISTANT_DATA` environment variable
 chooses another folder. The same file added twice changes nothing, and a different file
 added under an existing name replaces it. `python -m manual_assistant` works the same way.
@@ -95,8 +113,8 @@ because the eval page numbers belong to the pinned one.
 
 ## Models and evals
 
-The command line has no default model: you choose them with `manual-assistant settings`
-(`--chat-model`, `--embed-model`, `--ollama-url`, `--context-tokens`; `none` unsets a model).
+There is no default model: you choose them on the app's Settings page or with
+`manual-assistant settings` (`--chat-model`, `--embed-model`, `--ollama-url`, `--context-tokens`; `none` unsets a model).
 `manual-assistant models` lists what Ollama has installed, and `--test` sends one small
 request to the chosen models and prints the time. The two models below are suggestions, picked
 up only when they are installed. Without a chat model, or with Ollama not running, `ask`
@@ -151,6 +169,8 @@ answer.
   a model that is not named here.
 - The command line keeps a per-user library that starts empty, and stores the PDFs and the
   history of questions in it.
+- The Streamlit page is replaced by a local web app (`manual-assistant serve`) on the same
+  library.
 - The prompt, chunking and ranking have not been re-measured since, and the evals are not
   re-run when they change. Use `evals/run_evals.py` to compare models yourself.
 
