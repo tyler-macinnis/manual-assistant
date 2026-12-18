@@ -8,7 +8,8 @@ import urllib.request
 from typing import Any, Protocol
 
 OLLAMA_URL = "http://localhost:11434"
-# Chosen by the evals on the tuning split; see "Models" in the README.
+# Suggestions only, chosen by the evals on the tuning split (see "Models" in the README):
+# the library pre-selects one when it is installed, and the user picks the models.
 DEFAULT_EMBED_MODEL = "qwen3-embedding:0.6b"
 DEFAULT_CHAT_MODEL = "qwen2.5:7b"
 
@@ -28,6 +29,10 @@ class LLMClient(Protocol):
 
     def list_models(self) -> list[str]: ...
 
+    def capabilities(self, model: str) -> list[str] | None:
+        """What the model can do ("completion", "embedding"), or None if not reported."""
+        ...
+
     def embed(self, model: str, texts: list[str]) -> list[list[float]]: ...
 
     def chat(
@@ -41,14 +46,21 @@ class LLMClient(Protocol):
 
 
 class OllamaClient:
-    def __init__(self, base_url: str = OLLAMA_URL) -> None:
+    def __init__(self, base_url: str = OLLAMA_URL, context_tokens: int = CONTEXT_TOKENS) -> None:
         self.base_url = base_url.rstrip("/")
+        self.context_tokens = context_tokens
 
     def list_models(self) -> list[str]:
         models = self._request("/api/tags", None, LIST_TIMEOUT).get("models")
         if not isinstance(models, list):
             raise AIError("Ollama returned an unexpected model list")
         return [m["name"] for m in models if isinstance(m, dict) and isinstance(m.get("name"), str)]
+
+    def capabilities(self, model: str) -> list[str] | None:
+        # Older Ollama versions do not report capabilities; the caller then offers the model
+        # for every use rather than guess from its name.
+        found = self._request("/api/show", {"model": model}, LIST_TIMEOUT).get("capabilities")
+        return found if isinstance(found, list) else None
 
     def embed(self, model: str, texts: list[str]) -> list[list[float]]:
         data = self._request("/api/embed", {"model": model, "input": texts}, EMBED_TIMEOUT)
@@ -69,7 +81,7 @@ class OllamaClient:
             "stream": False,
             # Thinking models otherwise reason for 5-20 s before a two-sentence answer.
             "think": False,
-            "options": {"temperature": 0, "num_ctx": CONTEXT_TOKENS},
+            "options": {"temperature": 0, "num_ctx": self.context_tokens},
         }
         if response_format:
             payload["format"] = response_format
