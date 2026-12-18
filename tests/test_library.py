@@ -1,6 +1,7 @@
 """The library service, with a fake model client and a temporary data folder."""
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -420,6 +421,7 @@ def test_ollama_down_returns_passages(tmp_path):
     assert answer.answer == "" and answer.retrieved and answer.mode == "keyword"
     assert "could not reach Ollama" in answer.message
     assert answer.message.endswith("Check Ollama, then ask again (manual-assistant models --test).")
+    assert "embedding request failed" in answer.note
 
 
 def test_empty_library_asks_nothing(tmp_path):
@@ -458,3 +460,58 @@ def test_settings_roundtrip_and_validation(tmp_path):
     client = plain._client()
     assert isinstance(client, OllamaClient)
     assert (client.base_url, client.context_tokens) == ("http://box:11434", 4096)
+
+
+def test_adding_again_restores_a_lost_stored_copy(tmp_path):
+    lib = open_library(tmp_path)
+    doc = lib.add(VOLTS, "widget.pdf")
+    (tmp_path / "pdfs" / f"{doc.sha256}.pdf").unlink()
+    with pytest.raises(LibraryError, match="Add the file again"):
+        lib.reindex("widget")
+    assert lib.add(VOLTS, "widget.pdf").status == "ready"
+    lib.reindex("widget")  # the stored copy is back
+    assert pdfs(tmp_path) == [f"{doc.sha256}.pdf"]
+
+
+def test_orphan_sweep_spares_an_add_still_reading_in_another_process(tmp_path, monkeypatch):
+    lib = open_library(tmp_path)
+    lib.add(VOLTS, "widget.pdf")
+    other = open_library(tmp_path)
+    real_load = lib.cache.load
+
+    def load_while_other_processes(data, name, progress=None):
+        other.process()  # the new PDF is on disk, but no row names it yet
+        return real_load(data, name, progress)
+
+    monkeypatch.setattr(lib.cache, "load", load_while_other_processes)
+    new = lib.add(make_pdf([["1 Ratings", "The widget now takes 24 volts."]]), "widget.pdf")
+    assert pdfs(tmp_path) == [f"{new.sha256}.pdf"]
+
+    stray = tmp_path / "pdfs" / ("0" * 64 + ".pdf")
+    stray.write_bytes(b"left by a crash")
+    os.utime(stray, (0, 0))  # long ago
+    lib.process()
+    assert pdfs(tmp_path) == [f"{new.sha256}.pdf"]
+
+
+def test_status_left_embedding_by_a_kill_is_reset(tmp_path):
+    lib = open_library(tmp_path)
+    lib.add(VOLTS, "widget.pdf")
+    lib._set("widget", "embedding")  # as if the process died mid-embedding
+    lib.close()
+    lib = Library(tmp_path, FakeClient())
+    lib.set_settings(embed_model="")
+    lib.process()
+    assert lib.documents()[0].status == "ready"
+
+
+def test_document_without_chunks_does_not_turn_off_hybrid_search(tmp_path):
+    lib = open_library(tmp_path)
+    history_only = make_pdf(
+        [["Revision history", "Rev 1, first release of the widget manual."]],
+        outline=[("Revision history", 0)],
+    )
+    assert lib.add(history_only, "history.pdf").chunks == 0
+    lib.add(VOLTS, "widget.pdf")
+    assert lib.process() == ""
+    assert lib.search("volts").mode == "hybrid"

@@ -36,6 +36,7 @@ from .ingest import Chunk, Document, NoTextLayer, doc_name
 Progress = Callable[[str, str, int, int], None]  # (document, "reading" | "embedding", done, total)
 
 ADD_AGAIN = "Add the file again: manual-assistant add FILE.pdf"
+ORPHAN_AGE = 3600.0  # seconds: older than any add() still reading its file
 PASSAGES = "These are the matching passages."
 CHECK_OLLAMA = "Check Ollama, then ask again (manual-assistant models --test)."
 
@@ -158,6 +159,19 @@ class ModelTest:
     error: str
 
 
+def _write(pdf: Path, data: bytes) -> None:
+    temp = pdf.with_suffix(".tmp")
+    temp.write_bytes(data)
+    os.replace(temp, pdf)  # never a half-written PDF under its final name
+
+
+def _age(path: Path) -> float:
+    try:
+        return time.time() - path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -166,8 +180,8 @@ class Library:
     """One data folder. Not shared between threads: it is cheap to open one per use.
 
     shortcut: no cross-process job claim, so two processes on one folder may do the same
-    work twice (the writes are idempotent); add one when the server and the command line
-    index at once.
+    work twice; add one when the server and the command line index at once. The orphan
+    sweep in process() leaves recent files alone so it cannot delete another process's add.
     """
 
     def __init__(self, data: str | Path | None = None, client: LLMClient | None = None) -> None:
@@ -190,6 +204,8 @@ class Library:
                 "AND sha NOT IN (SELECT sha FROM docs WHERE version = ?)",
                 (index.CHUNKER_VERSION,),
             )
+            # A process killed while embedding leaves this status; process() redoes the vectors.
+            self.db.execute("UPDATE documents SET status = 'ready' WHERE status = 'embedding'")
 
     def close(self) -> None:
         self.db.close()
@@ -206,6 +222,8 @@ class Library:
             "SELECT sha, status FROM documents WHERE name = ?", (name,)
         ).fetchone()
         if old and old[0] == sha and old[1] != "failed":
+            if self._stored(sha) is None:  # adding it again is how a lost copy is restored
+                _write(self._pdf(sha), data)
             return self._info(name)
         other = self.db.execute(
             "SELECT name FROM documents WHERE sha = ? AND name != ? AND status != 'failed'",
@@ -222,9 +240,7 @@ class Library:
         replacing = old is not None and old[1] != "failed"
         pdf = self._pdf(sha)
         if not pdf.exists():
-            temp = pdf.with_suffix(".tmp")
-            temp.write_bytes(data)
-            os.replace(temp, pdf)  # never a half-written PDF under its final name
+            _write(pdf, data)
         if not replacing:
             with self.db:  # REPLACE also drops a failed row of this file under another name
                 self.db.execute(
@@ -271,18 +287,19 @@ class Library:
                 self._set(name, "failed", f"{exc} {ADD_AGAIN}")
             else:
                 self._set(name, "ready")
-        # A crash during a replacement can leave a PDF no document names.
+        # A crash during a replacement can leave a file no document names. A recent one
+        # may belong to an add() still reading in another process, which names it when done.
         named = {sha for (sha,) in self.db.execute("SELECT sha FROM documents")}
-        for pdf in (self.data / "pdfs").glob("*.pdf"):
-            if pdf.stem not in named:
-                _remove_file(pdf)
+        for file in (self.data / "pdfs").iterdir():
+            if file.stem not in named and _age(file) > ORPHAN_AGE:
+                _remove_file(file)
 
         model = self.settings().embed_model
         if not model:
             return ""
         done = self.cache.embedded(model)
         for doc in self._searchable():
-            if doc.sha256 in done:
+            if doc.sha256 in done or not doc.chunks:  # nothing to embed, nothing to wait for
                 continue
             self._set(doc.name, "embedding")
             try:
@@ -528,7 +545,7 @@ class Library:
                 ("No embedding model is chosen, so search is by keyword only."),
             )
         done = self.cache.embedded(model)
-        missing = sum(doc.sha256 not in done for doc in docs)
+        missing = sum(doc.sha256 not in done for doc in docs if doc.chunks)
         if missing:
             return (
                 Index(chunks),
