@@ -12,3 +12,4 @@ def _isolated(tmp_path, monkeypatch):
         pytest.fail("tests must not call a model server; use tests/fakes.py")
 
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    monkeypatch.setattr("manual_assistant.client._open", refuse)

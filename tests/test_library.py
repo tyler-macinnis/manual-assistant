@@ -515,3 +515,34 @@ def test_document_without_chunks_does_not_turn_off_hybrid_search(tmp_path):
     lib.add(VOLTS, "widget.pdf")
     assert lib.process() == ""
     assert lib.search("volts").mode == "hybrid"
+
+
+def test_ask_names_each_stage_and_never_model_text(tmp_path):
+    lib = open_library(tmp_path, FakeClient([reply(["widget:0"])]))
+    lib.add(VOLTS, "widget.pdf")
+    lib.process()
+    stages = []
+    assert lib.ask("How many volts?", on_stage=stages.append).answer == "12 volts."
+    assert stages == ["searching", "reading", "checking"]
+
+    lib.client = FakeClient([reply(["nope:1"]), reply(["widget:0"])])
+    stages.clear()
+    assert lib.ask("How many volts?", on_stage=stages.append).retried
+    assert stages == ["searching", "reading", "checking", "reading", "checking"]
+
+    lib.set_settings(chat_model="")
+    stages.clear()
+    lib.ask("How many volts?", on_stage=stages.append)
+    assert stages == ["searching"]
+
+
+def test_pdf_path(tmp_path):
+    lib = open_library(tmp_path)
+    doc = lib.add(VOLTS, "widget.pdf")
+    path = lib.pdf_path("widget")
+    assert path == tmp_path / "pdfs" / f"{doc.sha256}.pdf" and path.read_bytes() == VOLTS
+    with pytest.raises(LibraryError, match="manual-assistant list"):
+        lib.pdf_path("nope")
+    path.unlink()
+    with pytest.raises(LibraryError, match="Add the file again"):
+        lib.pdf_path("widget")

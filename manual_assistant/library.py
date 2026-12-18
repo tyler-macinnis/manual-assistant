@@ -177,7 +177,9 @@ def _now() -> str:
 
 
 class Library:
-    """One data folder. Not shared between threads: it is cheap to open one per use.
+    """One data folder. One object may serve several threads, but only one at a time: the web
+    app keeps three on the same folder (requests, the indexer, asking), each behind its own
+    lock or thread, so a chat call or an indexing run never blocks the pages.
 
     shortcut: no cross-process job claim, so two processes on one folder may do the same
     work twice; add one when the server and the command line index at once. The orphan
@@ -371,11 +373,15 @@ class Library:
         found, mode, note = self._index(query, self.settings().embed_model)
         return SearchResult(found.search(query, k=k, mode=mode), mode, note)
 
-    def ask(self, question: str) -> Answer:
+    def ask(self, question: str, on_stage: Callable[[str], None] | None = None) -> Answer:
         """An answer with validated citations, or the matching passages and how to get one.
 
+        on_stage gets "searching", then "reading" and "checking" around each chat call: stage
+        names only, so nothing the model wrote is seen before its citations are validated.
         Never raises AIError. Saved to history unless the library is empty.
         """
+        stage = on_stage or (lambda _name: None)
+        stage("searching")
         started = time.perf_counter()
         settings = self.settings()
         found, mode, note = self._index(question, settings.embed_model)
@@ -396,7 +402,11 @@ class Library:
         else:
             try:
                 asked = answering.ask(
-                    question, found, self._client(), chat_model=settings.chat_model, mode=mode
+                    question,
+                    found,
+                    _Staged(self._client(), stage),
+                    chat_model=settings.chat_model,
+                    mode=mode,
                 )
             except AIError as exc:
                 reason = f"{exc}. {PASSAGES}"
@@ -427,6 +437,16 @@ class Library:
             saved["retrieved"] = [Chunk(**c) for c in saved["retrieved"]]
             answers.append(Answer(**{**saved, "id": id_}))
         return answers
+
+    def pdf_path(self, name: str) -> Path:
+        """The stored PDF of a document, looked up by name: never a path built from input."""
+        row = self.db.execute("SELECT sha FROM documents WHERE name = ?", (name,)).fetchone()
+        if not row:
+            raise LibraryError(f"No document is named {name}. See the names: manual-assistant list")
+        path = self._pdf(row[0])
+        if not path.is_file():
+            raise LibraryError(f"The stored copy of {name} is missing. {ADD_AGAIN}")
+        return path
 
     def clear_history(self) -> None:
         with self.db:
@@ -612,6 +632,22 @@ class Library:
     def _client(self) -> LLMClient:
         # Built per call, so a changed address or context size applies at once.
         return self.client or OllamaClient(*self._server())
+
+
+class _Staged:
+    """The client, naming the stage around each chat call; answer.py stays unchanged."""
+
+    def __init__(self, client: LLMClient, stage: Callable[[str], None]) -> None:
+        self.client, self.stage = client, stage
+
+    def __getattr__(self, name: str):
+        return getattr(self.client, name)
+
+    def chat(self, *args, **kwargs) -> str:
+        self.stage("reading")
+        reply = self.client.chat(*args, **kwargs)
+        self.stage("checking")
+        return reply
 
 
 def _stage(progress: Progress | None, name: str, stage: str) -> Callable[[int, int], None] | None:

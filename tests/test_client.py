@@ -1,11 +1,14 @@
 import io
 import json
 import urllib.error
+import urllib.request
 
 import pytest
 
 from manual_assistant import client
 from manual_assistant.client import AIError, OllamaClient
+
+REAL_OPEN = client._open  # taken before conftest blocks it
 
 
 def http_error(code: int, body: bytes) -> urllib.error.HTTPError:
@@ -27,13 +30,13 @@ def test_each_failure_gets_a_message_that_says_what_to_do(monkeypatch, failure, 
     def fail(*args, **kwargs):
         raise failure
 
-    monkeypatch.setattr(client.urllib.request, "urlopen", fail)
+    monkeypatch.setattr(client, "_open", fail)
     with pytest.raises(AIError, match=message):
         OllamaClient().embed("m", ["text"])
 
 
 def test_a_reply_that_is_not_json_is_an_error(monkeypatch):
-    monkeypatch.setattr(client.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"<html>"))
+    monkeypatch.setattr(client, "_open", lambda *a, **k: io.BytesIO(b"<html>"))
     with pytest.raises(AIError, match="not JSON"):
         OllamaClient().list_models()
 
@@ -42,11 +45,11 @@ def replying(monkeypatch, body: bytes) -> list[tuple[str, dict]]:
     """Answer every request with body; returns the (url, payload) of each request sent."""
     sent = []
 
-    def urlopen(request, timeout):
+    def open_(request, timeout):
         sent.append((request.full_url, json.loads(request.data)))
         return io.BytesIO(body)
 
-    monkeypatch.setattr(client.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(client, "_open", open_)
     return sent
 
 
@@ -64,3 +67,19 @@ def test_context_size_reaches_ollama(monkeypatch):
     OllamaClient(context_tokens=4096).chat("m", [])
     OllamaClient().chat("m", [])
     assert [payload["options"]["num_ctx"] for _, payload in sent] == [4096, 8192]
+
+
+def test_a_system_proxy_never_sees_a_request(monkeypatch):
+    # Document text goes to the Ollama address in Settings and nowhere else.
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+    hosts = []
+
+    def do_open(self, connection, request, **kwargs):
+        hosts.append(request.host)
+        raise urllib.error.URLError(ConnectionRefusedError())
+
+    monkeypatch.setattr(urllib.request.HTTPHandler, "do_open", do_open)
+    monkeypatch.setattr(client, "_open", REAL_OPEN)
+    with pytest.raises(AIError, match="could not reach Ollama"):
+        OllamaClient("http://ollama.test:11434").list_models()
+    assert hosts == ["ollama.test:11434"]

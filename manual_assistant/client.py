@@ -19,6 +19,9 @@ CHAT_TIMEOUT = 300.0
 # Ollama's default context would silently cut off the retrieved excerpts.
 CONTEXT_TOKENS = 8192
 
+# No proxy, not even the system's: document text goes only to the Ollama address in Settings.
+_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+
 
 class AIError(Exception):
     """Any failure talking to the model server; the message says which."""
@@ -98,7 +101,7 @@ class OllamaClient:
             headers={"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with _open(request, timeout=timeout) as response:
                 data = json.load(response)
         except urllib.error.HTTPError as exc:  # before OSError: it is a subclass
             if exc.code == 404 and payload:
