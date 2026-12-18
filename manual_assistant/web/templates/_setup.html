@@ -21,7 +21,8 @@ ollama pull {{ DEFAULT_EMBED_MODEL }}</pre>
   <p><a href="/settings">Choose them in Settings</a></p>
   {% endif %}
   {% if setup.state in ("down", "no-models") %}
-  <form method="get"><button type="submit">Check again</button></form>
+  {# check_again: a page shown after a POST passes its own address, since that URL has no GET. #}
+  <form method="get"><button type="submit"{% if check_again is defined %} formaction="{{ check_again }}"{% endif %}>Check again</button></form>
   {% endif %}
 </section>
 {% endif %}
