@@ -44,16 +44,27 @@ class Tags(HTMLParser):
         self.tags.append((tag, dict(attrs)))
 
 
-# Vendored htmx
+# Vendored htmx and PDF.js
+
+VENDORED = {  # file -> (package, version, how the file names its version, licence)
+    "htmx.min.js": ("htmx.org", "2.0.11", b'version:"2.0.11"', "0BSD"),
+    "pdf.min.mjs": ("pdfjs-dist", "6.5.438", b'"6.5.438"', "Apache-2.0"),
+    "pdf.worker.min.mjs": ("pdfjs-dist", "6.5.438", b'"6.5.438"', "Apache-2.0"),
+}
 
 
-def test_htmx_matches_vendor_json():
-    (entry,) = json.loads((STATIC / "vendor.json").read_text())
-    data = (STATIC / entry["file"]).read_bytes()
-    assert hashlib.sha256(data).hexdigest() == entry["sha256"]
-    assert entry["version"] == "2.0.11" and b'version:"2.0.11"' in data
-    assert entry["license"] == "0BSD"
-    assert entry["url"].startswith("https://registry.npmjs.org/htmx.org/")
+def test_vendored_files_match_vendor_json():
+    entries = json.loads((STATIC / "vendor.json").read_text())
+    assert sorted(e["file"] for e in entries) == sorted(VENDORED)
+    for entry in entries:
+        name, version, marker, licence = VENDORED[entry["file"]]
+        data = (STATIC / entry["file"]).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == entry["sha256"], entry["file"]
+        assert (entry["name"], entry["version"], entry["license"]) == (name, version, licence)
+        assert marker in data, entry["file"]
+        assert entry["url"] == f"https://registry.npmjs.org/{name}/-/{name}-{version}.tgz"
+        assert entry["archive_integrity"].startswith("sha512-")
+    assert (STATIC / "pdf.js-LICENSE").read_text().lstrip().startswith("Apache License")
 
 
 def test_htmx_config_turns_off_eval_scripts_and_inline_styles():

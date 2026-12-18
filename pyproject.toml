@@ -25,8 +25,9 @@ manual-assistant = "manual_assistant.__main__:main"
 
 [project.optional-dependencies]
 # Ruff is held to one minor version: a new one can change how the formatter lays code out.
-# httpx runs FastAPI's TestClient.
-dev = ["pytest>=8", "ruff>=0.17,<0.18", "httpx>=0.29"]
+# httpx runs FastAPI's TestClient. Playwright (Apache-2.0) drives Chromium for the browser
+# test of the source viewer; its browser is installed by "python -m playwright install chromium".
+dev = ["pytest>=8", "ruff>=0.17,<0.18", "httpx>=0.29", "playwright>=1.66"]
 
 [tool.setuptools]
 packages = ["manual_assistant", "manual_assistant.web"]
