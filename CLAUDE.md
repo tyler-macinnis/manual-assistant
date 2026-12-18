@@ -135,7 +135,7 @@ to the stored data ships with the code that upgrades an existing data folder by 
 rebuilds it automatically, so the user never has to delete anything. A schema change to
 `library.sqlite` is a new step appended to `MIGRATIONS`; old steps are never edited. The same
 file under two names is refused. Re-chunking from the stored PDFs after a `CHUNKER_VERSION`
-bump is automatic.
+bump is automatic in the app; on the command line, `manual-assistant add` with no files does it.
 
 **Embedding search ranks exactly as the Python loop did.** `tests/test_index.py` keeps the loop
 as the reference. The numpy search is an elementwise multiply and row sum in float64: BLAS `@`

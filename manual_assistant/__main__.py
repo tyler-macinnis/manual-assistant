@@ -15,6 +15,7 @@ from .library import INDEXING, Library, LibraryError
 
 EMPTY = "The library is empty. Add a PDF: manual-assistant add FILE.pdf"
 PENDING = ("queued", "reading", "embedding")
+FINISH = "To finish indexing from the stored copies: manual-assistant add"
 
 
 def _plain(text: str) -> str:
@@ -31,21 +32,23 @@ def _progress(name: str, stage: str, done: int, total: int) -> None:
     say(f"  {name}: {stage} {done}/{total}", err=True, end="\n" if done == total else "\r")
 
 
-def _process(lib: Library) -> None:
+def _process(lib: Library) -> str:
     if reason := lib.process(_progress):
         say(reason, err=True)
+    return reason
 
 
 def _pending(lib: Library) -> bool:
-    """Say which documents are not searched yet; ask and search never index, so they stay fast."""
-    names = [d.name for d in lib.documents() if d.status in PENDING]
-    if names:
-        say(
-            f"Not searched yet, still being indexed: {', '.join(names)}. To finish, add the "
-            "file again (it resumes where it stopped): manual-assistant add FILE.pdf",
-            err=True,
-        )
-    return bool(names)
+    """Name the command that finishes indexing: ask and search never index, so they stay fast.
+    The library's note says which documents are left out. True if some are not ready."""
+    model = lib.settings().embed_model  # first: it may store the default that documents() reads
+    docs = lib.documents()
+    pending = any(d.status in PENDING for d in docs)
+    if pending or (
+        model and any(d.status == "ready" and d.chunks and not d.embedded for d in docs)
+    ):
+        say(FINISH, err=True)
+    return pending
 
 
 def _passages(chunks: list[Chunk], text: str) -> None:
@@ -63,8 +66,12 @@ def _parser() -> argparse.ArgumentParser:
         help="library folder (default: MANUAL_ASSISTANT_DATA, else per user)",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    add = commands.add_parser("add", help="add PDFs; a new file under an existing name replaces it")
-    add.add_argument("files", nargs="+", metavar="FILE")
+    add = commands.add_parser(
+        "add",
+        help="add PDFs; a new file under an existing name replaces it. With no files, finish "
+        "indexing: read again what needs it and build missing vectors",
+    )
+    add.add_argument("files", nargs="*", metavar="FILE")
     commands.add_parser("list", help="the documents and the data folder")
     remove = commands.add_parser("remove", help="remove documents by name")
     remove.add_argument("names", nargs="+", metavar="NAME")
@@ -196,6 +203,8 @@ def _settings(lib: Library, args: argparse.Namespace) -> int:
 
 
 def _add(lib: Library, files: list[str]) -> int:
+    if not files:  # what ask and search leave: re-reads (a new chunker) and missing vectors
+        return 1 if _process(lib) else 0
     before = {d.name: d.sha256 for d in lib.documents() if d.status != "failed"}
     added = 0
     for file in files:

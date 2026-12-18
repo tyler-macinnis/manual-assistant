@@ -251,3 +251,34 @@ def test_cli_loads_no_web_code_for_other_commands():
     code = "import sys, manual_assistant.__main__; print('fastapi' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
+
+
+def test_cli_add_with_no_files_reads_again_after_a_chunker_change(pdf, capsys, monkeypatch):
+    run(capsys, "settings", "--embed-model", "fake-embed")
+    run(capsys, "add", str(pdf))
+    monkeypatch.setattr("manual_assistant.index.CHUNKER_VERSION", 99)
+    for command in (("search", "volts"), ("ask", "How many volts?")):
+        out = run(capsys, *command)[1]
+        assert "Not searched yet, still being indexed: widget_manual." in out
+        assert "manual-assistant add\n" in out and "FILE.pdf" not in out
+
+    code, out = run(capsys, "add")
+    assert code == 0 and "widget_manual: reading 1/1" in out
+    out = run(capsys, "search", "volts")[1]
+    assert (
+        CITATION in out and "still being indexed" not in out and "manual-assistant add" not in out
+    )
+
+
+def test_cli_add_with_no_files_builds_the_vectors_that_failed(pdf, capsys):
+    client = FakeClient()
+    run(capsys, "settings", "--embed-model", "fake-embed", client=client)
+    client.embed_fails = True
+    assert "could not be built" in run(capsys, "add", str(pdf), client=client)[1]
+    client.embed_fails = False
+    out = run(capsys, "search", "volts", client=client)[1]
+    assert "no vectors for fake-embed" in out and "manual-assistant add\n" in out
+
+    assert run(capsys, "add", client=client)[0] == 0
+    out = run(capsys, "search", "volts", client=client)[1]
+    assert CITATION in out and "no vectors" not in out and "manual-assistant add" not in out

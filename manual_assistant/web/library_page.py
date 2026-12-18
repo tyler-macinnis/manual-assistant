@@ -36,6 +36,8 @@ def _status(request: Request) -> dict:
             # status is the truth, shown without counts.
             if working.get(doc.name, ("",))[0] != doc.status:
                 working[doc.name] = (doc.status, None, None)
+        for name in list(indexer.queued):  # uploads waiting for their turn
+            working.setdefault(name, ("queued", None, None))
     return {"busy": busy, "working": working, "refused": list(indexer.refused)}
 
 

@@ -246,3 +246,40 @@ def test_pdf_route_serves_the_stored_file_inline(tmp_path):
         assert 'href="/pdf?name=m"' in c.get("/library").text
         for name in ("nope", "../library.sqlite", ""):
             assert c.get("/pdf", params={"name": name}).status_code == 404, name
+
+
+class Gates(FakeClient):
+    """Embedding call i waits for gate i's release, when it has a gate."""
+
+    def __init__(self, *held: int) -> None:
+        super().__init__()
+        self.gates = {i: (threading.Event(), threading.Event()) for i in held}
+
+    def embed(self, model, texts):
+        if gate := self.gates.get(len(self.embed_calls)):
+            gate[0].set()
+            gate[1].wait(10)
+        return super().embed(model, texts)
+
+
+def test_an_upload_waits_visibly_and_joins_before_a_long_embedding_ends(tmp_path):
+    client = Gates(0, 2)
+    with make_app(tmp_path, client) as app:
+        app.state.lib.set_settings(embed_model="fake-embed")
+        c = browser(app)
+        upload(c, ("long.pdf", SECTIONS))  # 7 batches
+        started, release = client.gates[0]
+        assert started.wait(10)
+        assert "Waiting short" in upload(c, ("short.pdf", VOLTS)).text
+        assert "Waiting short" in c.get("/library/status").text
+        release.set()
+
+        started, release = client.gates[2]  # 0: long's first batch, 1: short, 2: long again
+        assert started.wait(10)
+        docs = {d.name: d.status for d in app.state.lib.documents()}
+        assert docs == {"long": "embedding", "short": "ready"}
+        release.set()
+        app.state.indexer.wait()
+        embedded = [text for call in client.embed_calls for text in call]
+        assert len(client.embed_calls) == 8 and len(embedded) == len(set(embedded)) == 101
+        assert {d.status for d in app.state.lib.documents()} == {"ready"}

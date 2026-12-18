@@ -216,6 +216,7 @@ def test_a_question_is_answered_while_another_document_indexes(tmp_path):
         assert ANSWER in html and 'href="/pdf?name=m#page=1"' in html
         assert {chunk.doc for chunk in answer.retrieved} == {"m"}
         assert "48 volts" not in html and "name=b" not in html
+        assert "Not searched yet, still being indexed: b." in html
 
         client.release.set()
         app.state.indexer.wait()

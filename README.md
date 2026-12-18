@@ -81,7 +81,8 @@ Progress shows on the Library page while a document is read and embedded. If you
 app, start it again and indexing resumes from the last saved batch. Documents of any length
 are read; to cap the pages read from each PDF, set a page limit on the Settings page or with
 `manual-assistant settings --max-pages N` (`0` means no limit). A library from the earlier
-stage re-reads documents that were capped at 300 pages.
+stage re-reads documents that were capped at 300 pages: the app does it by itself, and on the
+command line `manual-assistant add` with no files does it.
 
 One upload is limited to 500 MB in total, so add several large PDFs a few at a time. Run
 one `serve` per data folder: a second one, or the command line adding documents while the
@@ -106,9 +107,10 @@ Linux). It **starts empty**. The old `data/index.sqlite` is the evals' cache; it
 imported.
 `--data DIR` (before the command) or the `MANUAL_ASSISTANT_DATA` environment variable
 chooses another folder. The same file added twice changes nothing, and a different file
-added under an existing name replaces it. `ask` and `search` never index: `add` reads a
-document, and if it stops before the embedding finishes, `manual-assistant add FILE.pdf`
-again resumes it. `python -m manual_assistant` works the same way.
+added under an existing name replaces it. `ask` and `search` never index, and they name the
+documents they left out. `manual-assistant add` with no files finishes the work from the
+stored copies: an embedding that stopped or failed, or a re-read after an upgrade.
+`python -m manual_assistant` works the same way.
 
 ### The documents
 

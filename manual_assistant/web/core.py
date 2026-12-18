@@ -22,6 +22,7 @@ from starlette.responses import PlainTextResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL
+from ..ingest import doc_name
 from ..library import Library
 
 HERE = Path(__file__).parent
@@ -160,7 +161,8 @@ class Indexer:
     """Adds, removes and processes in order on one thread with its own Library, so a long
     read or embed never holds the request lock and a remove cannot race an add.
 
-    remove() and stop() cut embedding at the next batch; the saved batches are resumed.
+    add(), remove() and stop() cut embedding at the next batch, so an upload does not wait
+    for a long document; the next job's process() resumes the saved batches.
     shortcut: an upload still queued when the app stops is dropped (add it again); record
     a row at upload time if that ever matters.
     """
@@ -170,6 +172,7 @@ class Indexer:
         self.progress: dict[str, tuple[str, int, int]] = {}  # name -> (stage, done, total)
         self.refused: list[tuple[str, str]] = []  # refusals that leave no failed row
         self.note = ""  # why vectors could not be built, or why a job stopped
+        self.queued: list[str] = []  # names of uploads whose job has not started
         self._jobs: queue.Queue[Callable[[], None] | None] = queue.Queue()
         self._lock = threading.Lock()
         self._removing = 0  # remove jobs queued and not yet started
@@ -184,6 +187,8 @@ class Indexer:
 
     def add(self, filename: str, source: bytes | Path) -> None:
         """A Path is an upload's own file: the job deletes it, whatever happens."""
+        with self._lock:
+            self.queued.append(doc_name(filename))
         self._jobs.put(lambda: self._add(filename, source))
 
     def remove(self, name: str | None) -> None:
@@ -216,7 +221,7 @@ class Indexer:
         return not self._thread.is_alive()
 
     def _stop(self) -> bool:
-        return self._stopping or self._removing > 0
+        return self._stopping or self._removing > 0 or bool(self.queued)
 
     def _run(self) -> None:
         while (job := self._jobs.get()) is not None:
@@ -233,6 +238,8 @@ class Indexer:
         self.progress[name] = (stage, done, total)
 
     def _add(self, filename: str, source: bytes | Path) -> None:
+        with self._lock:
+            self.queued.remove(doc_name(filename))
         try:
             info = self.lib.add(source, filename, self._progress)
         finally:

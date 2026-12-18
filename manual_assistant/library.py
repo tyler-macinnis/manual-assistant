@@ -44,6 +44,8 @@ Progress = Callable[[str, str, int, int], None]  # (document, "reading" | "embed
 
 ADD_AGAIN = "Add the file again: manual-assistant add FILE.pdf"
 ORPHAN_AGE = 3600.0  # seconds: older than any add() still reading its file
+MAX_PAGE_LIMIT = 1_000_000  # no PDF is longer; a huge limit overflowed SQLite's integers
+GENERATION = "vector_generation"  # settings key: counts deletions of chunk_vectors
 PASSAGES = "These are the matching passages."
 CHECK_OLLAMA = "Check Ollama, then ask again (manual-assistant models --test)."
 INDEXING = (
@@ -361,13 +363,15 @@ class Library:
             self._finish()
             return ""
         # New documents first, so they join search; then ready ones lacking this model's vectors.
+        # Fewest chunks left first: a short upload need not wait for a long manual.
         work = self.db.execute(
-            "SELECT d.name, d.sha FROM documents d JOIN docs c ON c.sha = d.sha AND c.version = ? "
-            "WHERE d.status = 'embedding' OR (d.status = 'ready' AND json_array_length(c.chunks) > "
+            "SELECT name, sha FROM (SELECT d.name, d.sha, d.status, json_array_length(c.chunks) - "
             "(SELECT coalesce(sum(v.count), 0) FROM chunk_vectors v "
-            "WHERE v.sha = d.sha AND v.version = c.version AND v.model = ?)) "
-            "ORDER BY d.status = 'ready', d.name",
-            (index.CHUNKER_VERSION, _key(model)),
+            "WHERE v.sha = d.sha AND v.version = c.version AND v.model = ?) AS todo "
+            "FROM documents d JOIN docs c ON c.sha = d.sha AND c.version = ?) "
+            "WHERE status = 'embedding' OR (status = 'ready' AND todo > 0) "
+            "ORDER BY status = 'ready', todo, name",
+            (_key(model), index.CHUNKER_VERSION),
         ).fetchall()
         try:
             for name, sha in work:
@@ -438,7 +442,7 @@ class Library:
     def search(self, query: str, k: int = TOP_K) -> SearchResult:
         """The best passages. Never raises AIError and never embeds documents."""
         found, mode, note = self._index(query, self.settings().embed_model)
-        return SearchResult(found.search(query, k=k, mode=mode), mode, note)
+        return SearchResult(found.search(query, k=k, mode=mode), mode, self._indexing(note))
 
     def ask(self, question: str, on_stage: Callable[[str], None] | None = None) -> Answer:
         """An answer with validated citations, or the matching passages and how to get one.
@@ -453,7 +457,7 @@ class Library:
         settings = self.settings()
         found, mode, note = self._index(question, settings.embed_model)
         result = Answer(
-            question, "", [], [], [], 0.0, False, mode, note, "",
+            question, "", [], [], [], 0.0, False, mode, self._indexing(note), "",
             settings.chat_model, settings.embed_model,
         )  # fmt: skip
         if not found.chunks:
@@ -578,7 +582,9 @@ class Library:
                 f"manual-assistant settings --context-tokens {CONTEXT_TOKENS}"
             )
         if max_pages is not None and (
-            not isinstance(max_pages, int) or isinstance(max_pages, bool) or max_pages < 0
+            not isinstance(max_pages, int)
+            or isinstance(max_pages, bool)
+            or not 0 <= max_pages <= MAX_PAGE_LIMIT
         ):
             raise LibraryError(
                 "The page limit is a whole number of pages, or 0 for no limit, for example: "
@@ -700,7 +706,8 @@ class Library:
             dims = {dim for sha in embedded for dim in stored[sha][1:]}
             if len(dims) != 1:
                 return base, "keyword", _resized(model)
-            if (self._keyword_key, key) != self._vectors_key:
+            vectors_key = (self._keyword_key, key, self._get(GENERATION))
+            if vectors_key != self._vectors_key:
                 blobs = [
                     blob
                     for sha in embedded
@@ -714,7 +721,7 @@ class Library:
                 if matrix.size != len(base.chunks) * min(dims):
                     return base, "keyword", _resized(model)
                 self._matrix = matrix.reshape(len(base.chunks), min(dims))
-                self._vectors_key = (self._keyword_key, key)
+                self._vectors_key = vectors_key
         finally:
             self.db.commit()
 
@@ -732,6 +739,19 @@ class Library:
         found = copy.copy(base)
         found.vectors, found.embed_query = self._matrix, lambda _q: query_vector
         return found, "hybrid", ""
+
+    def _indexing(self, note: str) -> str:
+        """The note, plus the documents a search left out because they are not ready yet."""
+        names = [
+            name
+            for (name,) in self.db.execute(
+                "SELECT name FROM documents WHERE status IN ('queued', 'reading', 'embedding') "
+                "ORDER BY name"
+            )
+        ]
+        if names:
+            note = f"{note} Not searched yet, still being indexed: {', '.join(names)}.".strip()
+        return note
 
     def _embed(
         self,
@@ -811,6 +831,13 @@ class Library:
     def _drop(self, sha: str) -> None:
         self.db.execute("DELETE FROM docs WHERE sha = ?", (sha,))
         self.db.execute("DELETE FROM chunk_vectors WHERE sha = ?", (sha,))
+        # Vectors rebuilt under the same name, sha and pages leave every other key as it was,
+        # so this is what tells another Library its matrix is stale.
+        self.db.execute(
+            "INSERT INTO settings VALUES (?, '1') "
+            "ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+            (GENERATION,),
+        )
 
     def _info(self, name: str) -> DocInfo:
         return next(d for d in self.documents() if d.name == name)

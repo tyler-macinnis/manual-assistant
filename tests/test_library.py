@@ -587,10 +587,11 @@ def test_page_limit_setting(tmp_path):
     lib = Library(tmp_path, FakeClient())
     assert lib.settings().max_pages == 0  # no limit
     assert lib.set_settings(max_pages=300).max_pages == 300
-    for bad in (-1, "300", True, 2.5):
+    for bad in (-1, "300", True, 2.5, 1_000_001, 10**18):
         with pytest.raises(LibraryError, match="manual-assistant settings --max-pages 0"):
             lib.set_settings(max_pages=bad)
     assert lib.settings().max_pages == 300
+    assert lib.set_settings(max_pages=1_000_000).max_pages == 1_000_000
 
 
 def test_reads_1800_pages_and_a_new_page_limit_applies_to_stored_documents(tmp_path):
@@ -858,3 +859,41 @@ def test_add_from_a_path(tmp_path):
         lib.add(tmp_path / "in" / "missing.pdf", "missing.pdf")
     assert pdfs(tmp_path / "lib") == [f"{doc.sha256}.pdf"]  # no temporary file left
     assert [d.name for d in lib.documents()] == ["widget"]
+
+
+@pytest.mark.parametrize("dim", [64, 32])
+def test_vectors_rebuilt_between_two_searches_are_used(tmp_path, dim):
+    class Other(FakeClient):
+        def embed(self, model, texts):
+            return [list(reversed(v))[:dim] for v in super().embed(model, texts)]
+
+    a = open_library(tmp_path)
+    a.add(VOLTS, "widget.pdf")
+    a.process()
+    assert a.search("volts").mode == "hybrid"
+
+    b = open_library(tmp_path, Other())
+    b.remove("widget")
+    b.add(VOLTS, "widget.pdf")  # the same name, file and pages: only the vectors differ
+    b.process()
+    a.client = Other()
+    result = a.search("volts")
+    assert result.mode == "hybrid" and result.note == ""
+    (data,) = b.db.execute("SELECT data FROM chunk_vectors").fetchone()
+    assert a._matrix.tobytes() == data
+
+
+def test_search_and_ask_name_the_documents_still_being_indexed(tmp_path):
+    lib = open_library(tmp_path, FakeClient([reply(["widget:0"])]))
+    lib.add(VOLTS, "widget.pdf")
+    lib.process()
+    lib.add(AMPS, "gadget.pdf")
+    note = "Not searched yet, still being indexed: gadget."
+    assert lib.search("volts").note == note
+    assert lib.ask("How many volts?").note == note
+    lib.set_settings(embed_model="other-embed")
+    result = lib.search("volts")
+    keyword = "1 of 1 documents have no vectors for other-embed yet, so search is by keyword only."
+    assert result.note == f"{keyword} {note}"
+    lib.process()
+    assert lib.search("volts").note == ""
