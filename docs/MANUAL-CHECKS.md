@@ -17,16 +17,6 @@ manual-assistant --data $env:TEMP\ma-check serve
 3. Pass: the PDF appears under "Indexing" and then in the documents table. Fail: the browser
    tab shows the PDF itself instead of the app.
 
-## A citation in Firefox
-
-The app was checked in Edge (Chromium). Firefox was not installed on the build machine.
-
-1. Open the app in Firefox at the address `serve` printed.
-2. Add a PDF in **Library**, ask a question it answers, and click the citation.
-3. Pass: a new tab opens Firefox's own PDF viewer at the cited page.
-4. Open the developer tools console (F12) on the Ask page: no "Content-Security-Policy"
-   errors.
-
 When done, delete the throwaway folder:
 
 ```powershell

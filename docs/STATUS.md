@@ -43,6 +43,7 @@ at the end of [PLAN.md](PLAN.md).
 - Stage 3: a replaced document is hidden from search while its new revision is embedded (no background swap).
 - Stage 3: embedding search is an elementwise multiply and row sum in float64 over a float32 matrix, not `@`, so exact ties keep the Python loop's order.
 - Stage 3: a changed page limit re-reads the documents it affects.
+- The Firefox citation check is dropped: Tyler does not use Firefox (relayed from a side chat during Stage 3).
 
 ## Stage 1: library and settings
 
@@ -1325,4 +1326,3 @@ Branch `stage-7-cleanup`. Status: not started.
 
 - Drag and drop a PDF onto the Library drop zone by hand (the browser pane could only set the
   file input). Steps in `docs/MANUAL-CHECKS.md`.
-- Open a citation in Firefox, which is not installed here. Steps in `docs/MANUAL-CHECKS.md`.
