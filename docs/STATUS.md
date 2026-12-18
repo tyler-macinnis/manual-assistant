@@ -996,7 +996,7 @@ the app. No test calls a model server (`tests/conftest.py` blocks `client._open`
 
 ## Stage 3: long documents
 
-Branch `stage-3-long-documents`. Status: in progress.
+Branch `stage-3-long-documents`. Status: gates passed locally; draft pull request open, CI pending.
 
 ### Plan
 
@@ -1306,6 +1306,94 @@ A fresh reviewer checked the plan. These override it:
 16. `Index` rounds hand-written vectors to float32; tests that need exact scores use values exact in float32. The planted-ties test keeps dimension 1,023 so CI on another CPU checks the row-sum behaviour.
 17. Stage 2 documents capped at 300 pages are re-read on upgrade and hidden until read and embedded again; the Library page shows them as reading/embedding, and the README says so.
 
+### Build
+
+Four units in three waves, each in its own worktree, integrated by cherry-pick with pytest and
+ruff after each: U1 core (chunk reference first, against the unchanged chunker; then page
+limit, migration 2 with `chunk_vectors`, statuses, batch-saved vectors with resume, numpy
+search, the in-memory index read in one snapshot); then U2 app (uploads streamed to disk under
+random names, Indexer stop and remove cut embedding at the next batch, page-limit field, Ask
+waits for documents still indexing) and U3 command line and benchmark; then U4 docs.
+
+Changed test assertions (U1), each because a new document now joins search only when it is
+read and embedded: `add()` returns `embedding` where tests expected `ready`; tests that
+searched right after `add` call `process()` first; `vectors` became `chunk_vectors` in table
+counts; `test_embedding_model_change` now expects hybrid search after adding a pending
+document (pending documents no longer switch hybrid off; the "N of M" note is still asserted
+earlier in the test); monkeypatch targets moved from `index.read_pdf`/`cache.load` to
+`library.read_pdf` (the orphan-race test still runs the second `process()` mid-read);
+`Cache.embedded` and its test lines are deleted with the method.
+
+### Review
+
+Two fresh reviewers (spec, bugs), each finding challenged by a refuter. Fixed (confirmed): an
+upload made while a long document embedded was invisible and waited for the whole embedding
+(queued uploads now show as "Waiting", cut the embedding at the next batch, and the document
+with the fewest chunks left goes first); the command line's `ask` and `search` never indexed,
+so re-reads from stored PDFs and vectors that failed never happened there (`manual-assistant
+add` with no files now finishes indexing from the stored copies, and the hint names it); the
+cached vector matrix went stale when a document's vectors were rebuilt between two searches
+(a vector generation counter is now part of its key); a 19-digit page limit crashed every
+later add (now refused above 1,000,000); asking about a document still being indexed gave a
+plain "couldn't find" (the answer's note now names the documents not searched yet). Refuted:
+the elementwise multiply instead of a matrix product (deliberate, documented; it keeps exact
+ties in the Python loop's order).
+
+### Real run
+
+- **Chunks unchanged**: DS8626 (206 pages, 254 chunks) and ES0182 (45 pages, 112 chunks)
+  chunked by `stage-2-app`'s `ingest.py` and by this branch's: identical.
+- **Migration**: the Stage 2 run folder opened with this code: `user_version` 2, ES0182's 112
+  vectors moved into `chunk_vectors` as one batch, the old `vectors` table empty, ES0182
+  ready with vectors, nothing re-embedded, search answered.
+- **App, fresh folder** (`qwen2.5:7b`, `qwen3-embedding:0.6b`): ES0182 uploaded and ready;
+  then SLAU445 (676 pages, 969 chunks; not committed) uploaded: "Embedding SLAU445: chunk 32 of
+  969" while ES0182 stayed ready and hybrid.
+- **Answered while another indexes**: "Why does my I2C bus stay busy after a reset?" answered
+  in 7.4 s with hybrid search, citing `ES0182 p. 23`, while SLAU445 embedded.
+- **Restart resumes**: the server stopped mid-embedding with 272 of 969 vectors saved and
+  SLAU445 still `embedding`; after a restart the Library page showed "Embedding SLAU445: chunk
+  336 of 969", and it finished with exactly 969 vectors stored.
+- **Past page 300**: SLAU445 is listed with 676 pages; 132 chunks start past page 600. The
+  command line answered an eUSCI I2C question citing `SLAU445 p. 637 · I2C Master Transmitter
+  Mode` (the extra end-to-end check: pass).
+- `manual-assistant add` with no files on that folder: exit 0, both documents ready with
+  vectors.
+
+### Benchmark
+
+```
+> python scripts/benchmark.py
+indexed 2001 pages, 6003 chunks in 7.0 s (made-up vectors of 1024 numbers)
+ready to answer: 0.38 s in process, 0.75 s from a cold start (target 3 s)
+search: median 17 ms, slowest 18 ms (target 200 ms, query embedding not counted)
+```
+
+Both targets are met.
+
+### Gates
+
+```
+> pytest
+245 passed, 1 warning
+> ruff check .
+All checks passed!
+> ruff format --check .
+45 files already formatted
+> python evals/run_evals.py keyword-check
+keyword recall@5: 31/37 = 0.838 (floor 0.83)
+missed: s01 s04 r01 r02 b01 b03
+```
+
+Every Build, Must-not-change and Done-when item is demonstrated: page limit
+(`test_ingest`, `test_library`, `test_cli`, `test_web_settings`); background jobs, progress,
+batch-by-batch vectors and resume (`test_library` stop/kill-and-resume, `test_web_core`,
+the real run); joining search when finished (`test_library`); numpy search
+(`test_index` ranks identically to the Python loop, ties included); chunk output unchanged
+(`test_chunk_reference` against a reference written by the old chunker, and the real run);
+1,800 pages indexed past page 300 (`test_library`); answering while another document indexes
+(`test_web_ask`, the real run); the benchmark above.
+
 ## Stage 4: tables
 
 Branch `stage-4-tables`. Status: not started.
@@ -1324,5 +1412,6 @@ Branch `stage-7-cleanup`. Status: not started.
 
 ## Needs Tyler
 
+- Add RM0090 through the app (Tyler said he would). Steps in `docs/MANUAL-CHECKS.md`.
 - Drag and drop a PDF onto the Library drop zone by hand (the browser pane could only set the
   file input). Steps in `docs/MANUAL-CHECKS.md`.
