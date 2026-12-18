@@ -6,9 +6,13 @@ license = "MIT"
 requires-python = ">=3.12"
 # The app: fastapi routes requests (and has the telemetry switch the app turns off),
 # uvicorn serves them, jinja2 renders the pages, python-multipart reads uploads.
-# numpy does the embedding search.
+# numpy does the embedding search. pdfplumber finds ruled tables; pypdf still reads the text.
+# pdfplumber is held to one minor version, since a release that reads tables differently
+# needs a CHUNKER_VERSION bump, and pdfminer.six, its parser of untrusted PDFs, has a floor.
 dependencies = [
     "pypdf>=5",
+    "pdfplumber>=0.11.11,<0.12",
+    "pdfminer.six>=20251107",
     "numpy>=2",
     "fastapi>=0.168",
     "uvicorn>=0.56",

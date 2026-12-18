@@ -3,7 +3,8 @@ import pytest
 from manual_assistant import ingest
 from manual_assistant.ingest import Chunk, NoTextLayer, doc_name, read_pdf
 
-from .pdfgen import make_pdf
+from .pdfgen import make_pdf, ruled_table
+from .test_chunk_reference import WORDS
 
 
 def test_outline_gives_sections_with_pages_and_citations():
@@ -138,3 +139,131 @@ def test_citation_names_every_page_the_chunk_spans():
 def test_doc_name():
     assert doc_name("C:\\docs\\my manual (v2).PDF") == "my_manual_v2"
     assert doc_name("DS8626.pdf") == "DS8626"
+
+
+HEADER = ["Pin", "Function", "Alternate", "Notes"]
+WIDTHS = [8, 24, 14, 18]
+
+
+def pin_rows(first: int, count: int) -> list[list[str]]:
+    return [
+        [
+            f"PA{n}",
+            f"{WORDS[n % 26]} {WORDS[(n * 7) % 26]} {WORDS[(n * 3) % 26]}",
+            f"USART{n}_TX",
+            f"{WORDS[(n * 5) % 26]} {n}",
+        ]
+        for n in range(first, first + count)
+    ]
+
+
+def long_table_pdf() -> bytes:
+    lines, grid = ruled_table("Table 3. Pin functions", [HEADER, *pin_rows(0, 55)], WIDTHS, 1)
+    return make_pdf([["The pins are listed below.", *lines]], rules={0: grid}, font="Courier")
+
+
+def holding_rows(doc) -> list[list[str]]:
+    """The lines of every chunk that holds a table row."""
+    chunks = [c.text.splitlines() for c in doc.chunks]
+    return [lines for lines in chunks if any(line.startswith("PA") for line in lines)]
+
+
+def assert_caption_and_header_before_rows(doc) -> None:
+    header = " | ".join(HEADER)
+    for lines in holding_rows(doc):
+        first = next(i for i, line in enumerate(lines) if line.startswith("PA"))
+        assert any(line.startswith("Table 3. Pin functions") for line in lines[:first])
+        assert header in lines[:first]
+
+
+def test_a_ruled_table_too_long_for_one_chunk_keeps_caption_and_header_in_every_piece():
+    doc = read_pdf(long_table_pdf(), "pins")
+    assert len(holding_rows(doc)) >= 2
+    assert_caption_and_header_before_rows(doc)
+    lines = {line for c in doc.chunks for line in c.text.splitlines()}
+    assert all(" | ".join(row) in lines for row in pin_rows(0, 55))
+    assert all(" | " in line for line in lines if line.startswith("PA"))  # no pypdf rows left
+    # The old reading cuts the table into pieces that lose the header: the check sees that.
+    old = holding_rows(read_pdf(long_table_pdf(), "pins", tables=False))
+    assert any(not any("Function" in line for line in lines) for lines in old)
+
+
+def test_a_table_continued_over_pages_keeps_caption_and_header_in_every_piece():
+    pages, rules = [["ACME pin guide page 1", "The pins are listed in table 3."]], {}
+    for k in range(3):
+        caption = "Table 3. Pin functions" + (" (continued)" if k else "")
+        lines, rules[k + 1] = ruled_table(caption, [HEADER, *pin_rows(25 * k, 25)], WIDTHS, 1)
+        pages.append([f"ACME pin guide page {k + 2}", *lines])
+    pages += [[f"ACME pin guide page {p}", f"Closing words number {p}."] for p in (5, 6)]
+    doc = read_pdf(make_pdf(pages, rules=rules, font="Courier"), "guide")
+    assert_caption_and_header_before_rows(doc)
+    text = "\n".join(c.text for c in doc.chunks)
+    assert all(" | ".join(row) in text for row in pin_rows(0, 75))
+    # Repeated on two pages, the caption looks like a running header; it must stay.
+    assert "Table 3. Pin functions (continued)" in text
+    assert "ACME" not in text  # the real running header is still removed
+
+
+def twenty_pages() -> bytes:
+    pages, rules = [], {}
+    for p in range(20):
+        if p % 5:
+            pages.append([f"Prose about {WORDS[p]} on page {p + 1}.", f"More {WORDS[p + 1]}."])
+        else:
+            lines, rules[p] = ruled_table(f"Table {p}. Pins", [HEADER, *pin_rows(p, 4)], WIDTHS)
+            pages.append(lines)
+    return make_pdf(pages, rules=rules, font="Courier")
+
+
+def _no_worker(source):
+    raise RuntimeError("this worker cannot start")
+
+
+def test_pool_and_in_process_table_reading_agree(monkeypatch):
+    pdf = twenty_pages()
+    monkeypatch.setattr(ingest, "TABLE_WORKERS", 0)
+    alone = read_pdf(pdf, "twenty")
+    assert "PA0 | " in alone.chunks[0].text
+    monkeypatch.setattr(ingest, "TABLE_WORKERS", 2)
+    assert read_pdf(pdf, "twenty") == alone
+    # A pool that breaks is not the document's fault: its pages are read in this process.
+    monkeypatch.setattr(ingest, "_open_tables", _no_worker)
+    assert read_pdf(pdf, "twenty") == alone
+
+
+def test_a_table_that_cannot_be_read_keeps_the_text_and_warns(monkeypatch):
+    def broken(pdf, index):
+        raise RuntimeError("bad table")
+
+    # Workers would not see the patch, so read in this process.
+    monkeypatch.setattr(ingest, "TABLE_WORKERS", 0)
+    monkeypatch.setattr(ingest, "_page_tables", broken)
+    doc = read_pdf(long_table_pdf(), "pins")
+    assert doc.chunks == read_pdf(long_table_pdf(), "pins", tables=False).chunks
+    assert len(doc.warnings) == 1
+    assert "pins" in doc.warnings[0] and "bad table" in doc.warnings[0]
+    assert "remove it and add it again" in doc.warnings[0]
+
+
+def test_merge_joins_a_merged_header_and_moves_the_caption_to_the_table():
+    table = [
+        ["Pin number", None, "Pin name", "Notes"],
+        ["LQFP64", "WLCSP90", "", None],
+        ["1", "A1", "VBAT", "-"],
+        ["2", "B2", "PC13", "x"],
+    ]
+    # pypdf put two rows first and the caption and header after them, as on DS8626 p. 51.
+    text = "Intro.\n1 A1 VBAT -\nSee the notes.\n2 B2 PC13 x\nTable 7. Pin definitions\n"
+    text += "Pin number Pin name Notes\nLQFP64 WLCSP90\nAfter."
+    caption, header = (
+        "Table 7. Pin definitions",
+        "Pin number LQFP64 | Pin number WLCSP90 | Pin name | Notes",
+    )
+    rows = ["1 | A1 | VBAT | -", "2 | B2 | PC13 | x"]
+    assert ingest._merge(text, [table]) == (
+        "\n".join(["Intro.", caption, header, *rows, "See the notes.", "After."]),
+        [(caption, header, rows)],
+    )
+    assert ingest._merge("a b\nc d", [[["a b"], ["c d"]]]) == ("a b\nc d", [])  # one column
+    assert ingest.CAPTION.match("Table 2-1. Pin attributes")
+    assert not ingest.CAPTION.match("Table 5 shows the pins")
