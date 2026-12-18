@@ -21,7 +21,7 @@ from starlette.types import ASGIApp
 
 from ..client import LLMClient
 from ..library import ORPHAN_AGE, Library, LibraryError
-from . import ask_page, library_page, settings_page
+from . import ask_page, library_page, settings_page, viewer_page
 from .core import HERE, Guard, Indexer, check_csrf
 
 PORT = 8765
@@ -60,7 +60,7 @@ def create_app(data: str | Path | None = None, client: LLMClient | None = None) 
                 file.unlink(missing_ok=True)
     app.state.jobs = {}
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
-    for page in (ask_page, library_page, settings_page):
+    for page in (ask_page, library_page, settings_page, viewer_page):
         app.include_router(page.router)
 
     @app.exception_handler(HTTPException)

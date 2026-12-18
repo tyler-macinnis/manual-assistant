@@ -29,6 +29,19 @@ HERE = Path(__file__).parent
 UPLOAD_LIMIT = 500 * 1024 * 1024  # bytes per upload request, so per PDF too
 FORM_LIMIT = 64 * 1024  # bytes for any other POST
 CSP = "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+# The source viewer runs PDF.js on an untrusted PDF. It may fetch only /pdf (a path source
+# ignores the query), so it cannot read a page's CSRF token; the sandbox drops forms and
+# popups. allow-same-origin stays: without it the module scripts and the worker would be
+# cross-origin loads, and /pdf would have to let any site read it. {host} is the request's
+# Host, which Guard has already limited to a local name and port.
+VIEWER_CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src http://{host}/pdf; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
+    "sandbox allow-scripts allow-same-origin"
+)
+# A static file's own policy applies only when it runs as a worker or is opened as a page,
+# never when a page loads it. The PDF.js worker parses untrusted PDFs: it may fetch nothing.
+STATIC_CSP = "default-src 'none'"
 SECURITY_HEADERS = {
     "content-security-policy": CSP,
     "x-content-type-options": "nosniff",
@@ -42,6 +55,7 @@ STOP_WAIT = 10.0  # seconds stop() waits for the indexer thread
 
 # The Windows registry can map .js to text/plain, and nosniff would then block htmx.
 mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/javascript", ".mjs")  # PDF.js; Python can map it to text/plain
 mimetypes.add_type("text/css", ".css")
 
 templates = Jinja2Templates(
@@ -81,7 +95,9 @@ class Guard:
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
-                # Only when unset, so a page (Stage 5's viewer) can send its own policy.
+                if static:
+                    headers["content-security-policy"] = STATIC_CSP
+                # Only when unset, so a page (the source viewer) can send its own policy.
                 for name, value in SECURITY_HEADERS.items():
                     headers.setdefault(name, value)
                 if not static:

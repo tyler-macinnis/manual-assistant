@@ -12,7 +12,8 @@
     {% for c in a.citations %}
     <li>
       {% set pdf = "/pdf?name=" ~ c.doc|urlencode ~ "#page=" ~ c.page_start %}
-      {% if c.doc in names %}<a href="{{ pdf }}" target="_blank" rel="noopener">{{ c.citation }}<span class="visually-hidden"> (opens in a new tab)</span></a>
+      {% if c.doc in names %}<a href="/source/{{ a.id }}/{{ loop.index0 }}" target="_blank" rel="noopener">{{ c.citation }}<span class="visually-hidden"> (opens in a new tab)</span></a>
+      · <a href="{{ pdf }}" target="_blank" rel="noopener">Open in the browser's viewer<span class="visually-hidden"> (opens in a new tab)</span></a>
       {% else %}{{ c.citation }} (no longer in the library){% endif %}
       <pre class="excerpt">{{ excerpt(c, a.answer) }}</pre>
     </li>

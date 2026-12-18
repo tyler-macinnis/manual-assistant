@@ -67,6 +67,19 @@ def test_vendored_files_match_vendor_json():
     assert (STATIC / "pdf.js-LICENSE").read_text().lstrip().startswith("Apache License")
 
 
+def test_pdfjs_has_no_eval_and_no_scripting_is_shipped_or_used():
+    for name in ("pdf.min.mjs", "pdf.worker.min.mjs"):
+        text = (STATIC / name).read_text(encoding="utf-8")
+        assert not re.search(r"\bFunction\s*\(", text) and "eval(" not in text, name
+    assert "isEvalSupported" not in (STATIC / "pdf.min.mjs").read_text(encoding="utf-8")
+    # PDF scripting lives only in pdf.min.mjs's annotation layer, which the viewer never builds.
+    assert "enableScripting" not in (STATIC / "pdf.worker.min.mjs").read_text(encoding="utf-8")
+    viewer = (STATIC / "viewer.js").read_text(encoding="utf-8")
+    assert "AnnotationLayer" not in viewer and "enableScripting" not in viewer
+    assert "enableXfa: false" in viewer and "useWasm: false" in viewer
+    assert not [p.name for p in STATIC.iterdir() if "sandbox" in p.name or p.suffix == ".wasm"]
+
+
 def test_htmx_config_turns_off_eval_scripts_and_inline_styles():
     tags = Tags(render("base.html")).tags
     (meta,) = [a for t, a in tags if t == "meta" and a.get("name") == "htmx-config"]
@@ -107,7 +120,7 @@ def test_csrf_field_macro():
 # Escaping rules, checked in the source of every template and module of the app
 
 TEMPLATES = sorted((WEB / "templates").glob("*.html"))
-SOURCES = [*TEMPLATES, *sorted(WEB.glob("*.py")), STATIC / "app.css"]
+SOURCES = [*TEMPLATES, *sorted(WEB.glob("*.py")), STATIC / "app.css", STATIC / "viewer.js"]
 FORBIDDEN = [
     r"\|\s*safe",
     r"Markup",
@@ -133,12 +146,34 @@ def test_source_lint(path):
         assert not re.search(pattern, text), (path.name, pattern)
 
 
+def test_viewer_js_lint():
+    """The app's own script writes text only through textContent and loads nothing remote."""
+    text = (STATIC / "viewer.js").read_text(encoding="utf-8")
+    for pattern in (
+        r"innerHTML",
+        r"outerHTML",
+        r"insertAdjacentHTML",
+        r"document\.write",
+        r"\beval\b",
+        r"\bFunction\s*\(",
+        r"setAttribute\(\s*[\"']style",
+        r"https?:",
+        r"[\"'`]//",  # a protocol-relative URL
+    ):
+        assert not re.search(pattern, text), pattern
+
+
+SCRIPT_TAGS = {  # template -> its one script tag; no other template has one, none inline
+    "base.html": '<script src="/static/htmx.min.js">',
+    "viewer.html": '<script type="module" src="/static/viewer.js">',
+}
+
+
 @pytest.mark.parametrize("path", TEMPLATES, ids=lambda p: p.name)
 def test_template_lint(path):
     text = path.read_text(encoding="utf-8")
-    # A script tag only to load htmx; no inline script.
     for match in re.finditer(r"<script\b[^>]*>", text):
-        assert match.group() == '<script src="/static/htmx.min.js">', path.name
+        assert match.group() == SCRIPT_TAGS.get(path.name), path.name
     # A value in an attribute is double-quoted, so text cannot end the attribute; the one
     # exception is hx-headers, whose JSON (by tojson) has its quotes escaped.
     for match in re.finditer(r"=\s*(?!\")\{\{|='[^']*\{\{[^']*'", text):

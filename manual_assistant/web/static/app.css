@@ -224,3 +224,42 @@ progress {
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* Source viewer. The text layer rules are adapted from PDF.js's web/pdf_viewer.css
+   (Apache-2.0): transparent text placed over the drawn page, so it can be selected and the
+   cited lines marked. The page stays white in the dark theme, as it is printed. */
+
+#page { position: relative; --scale-round-x: 1px; --scale-round-y: 1px; }
+#page canvas { display: block; background: white; }
+.textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  transform-origin: 0 0;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.textLayer span {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.textLayer[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.textLayer[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.textLayer[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+/* Multiply keeps the page's own text readable under the mark; the outline shows in forced
+   colours too. */
+.textLayer .passage {
+  background: rgb(255 200 0 / 0.4);
+  mix-blend-mode: multiply;
+  outline: 2px solid var(--focus);
+}

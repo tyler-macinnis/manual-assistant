@@ -6,9 +6,9 @@
 <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true,"includeIndicatorStyles":false,"allowNestedOobSwaps":false,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"[45]..","swap":true,"error":true,"swapOverride":"innerHTML"}]}'>
 <title>{% block title %}Manual assistant{% endblock %}</title>
 <link rel="stylesheet" href="/static/app.css">
-<script src="/static/htmx.min.js"></script>
+{% block scripts %}<script src="/static/htmx.min.js"></script>{% endblock %}
 </head>
-<body hx-headers='{{ {"X-CSRF-Token": csrf}|tojson }}'>
+<body{% block body_attrs %} hx-headers='{{ {"X-CSRF-Token": csrf}|tojson }}'{% endblock %}>
 <a class="skip" href="#main">Skip to the content</a>
 <header class="top">
   <p class="brand">Manual assistant</p>
