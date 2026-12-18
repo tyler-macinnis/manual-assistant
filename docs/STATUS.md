@@ -43,6 +43,7 @@ at the end of [PLAN.md](PLAN.md).
 - Stage 3: a replaced document is hidden from search while its new revision is embedded (no background swap).
 - Stage 3: embedding search is an elementwise multiply and row sum in float64 over a float32 matrix, not `@`, so exact ties keep the Python loop's order.
 - Stage 3: a changed page limit re-reads the documents it affects.
+- Stage 4: table reading is on by default with up to 4 spawned worker processes; pdfplumber is a core dependency, pinned below 0.12.
 - The Firefox citation check is dropped: Tyler does not use Firefox (relayed from a side chat during Stage 3).
 
 ## Stage 1: library and settings
@@ -1396,7 +1397,7 @@ the real run); joining search when finished (`test_library`); numpy search
 
 ## Stage 4: tables
 
-Branch `stage-4-tables`. Status: in progress.
+Branch `stage-4-tables`. Status: gates passed locally; draft pull request open, CI pending. Table reading is on by default: the fallback was not needed.
 
 Measured before planning (conductor, this machine, 32 logical CPUs): `read_pdf` on DS8626
 (206 pages) 1.82 s best of 3 = 8.9 ms per page (runs 1.89, 1.88, 1.82 s); pdfplumber
@@ -1684,6 +1685,100 @@ A fresh reviewer checked the plan. These override it:
 13. **No eval re-run is asked of Tyler** (CLAUDE.md: changing chunking does not call for it). The README "What has changed since" bullet says chunking changed and the snapshot was not re-measured.
 14. If the final keyword-check is 32/37, `KEYWORD_RECALL_FLOOR` goes to 0.86 with its comment updated to the new basis (b01 is a tuning question).
 15. Stage 5 note: table rows rendered as `a | b | c` are not in PDF.js's page text, so the highlight compares normalised text. Stage 6 note: PyInstaller needs `multiprocessing.freeze_support()`; every entry point that reads PDFs keeps its `if __name__ == "__main__":` guard.
+
+### Build
+
+U1 core in two commits (pdfgen draws ruled tables and the chunk reference is parametrised,
+passing against the unchanged chunker; then the table step), then U2 docs and the keyword
+floor. Deviations kept: `ruled_table(..., line=0)`; rows whose cells are all empty are dropped;
+both protections for captions against running-header removal; `_split` looks for a row to
+repeat a header for in the overlap lines too. On DS8626, 762 of the 4,211 pypdf lines inside
+table spans were left uncovered and kept after their table (mostly table footnotes; 139 have
+every word in the table); kept, since they carry footnotes.
+
+### Speed (Build 4)
+
+`read_pdf(Path("data/docs/DS8626.pdf"))`, wall clock, best of 3, interleaved in one session,
+32 logical CPUs. "before" is `stage-3-long-documents`' `ingest.py` loaded from a file; "after"
+is this branch's final code. The machine was noisy (some runs doubled); every run is listed.
+
+```
+DS8626 (206 pages)
+  before             best   1.73 s =   8.4 ms/page  x1.00  runs [1.73, 3.48, 3.46]
+  after, 4 workers   best   3.00 s =  14.6 ms/page  x1.74  runs [3.0, 4.14, 5.18]
+  after, 2 workers   best   3.53 s =  17.1 ms/page  x2.04  runs [3.53, 5.08, 6.02]
+  after, 1 workers   best   5.61 s =  27.2 ms/page  x3.25  runs [5.61, 10.6, 6.41]
+  after, 0 workers   best   6.95 s =  33.7 ms/page  x4.02  runs [6.95, 12.46, 7.15]
+
+SLAU445 (676 pages)
+  before             best   4.48 s =   6.6 ms/page  x1.00  runs [4.51, 4.48, 6.78]
+  after, 4 workers   best   7.08 s =  10.5 ms/page  x1.58  runs [7.19, 7.21, 7.08]
+  after, 2 workers   best   9.04 s =  13.4 ms/page  x2.02  runs [9.23, 9.04, 9.04]
+  after, 1 workers   best  15.14 s =  22.4 ms/page  x3.38  runs [15.17, 15.14, 15.19]
+  after, 0 workers   best  18.39 s =  27.2 ms/page  x4.10  runs [18.39, 24.89, 18.66]
+```
+
+Attempt 1 (caption pre-filter, in-process: "0 workers") is 4.0x and fails the bound; attempt 2
+(plus a spawn pool, default 4 workers) is 1.7x on DS8626 and 1.6x on SLAU445 and passes. With
+one or two workers (a laptop with few cores) it is 3.3x and 2.0x. The README states these.
+
+### Review
+
+Two fresh reviewers (spec, bugs), each finding challenged by a refuter. Fixed (confirmed): a
+header or row with an empty first or last cell lost the caption and header repeat; a stray line
+above a table that matched a cell pulled the section heading after the table; two tables on one
+page sharing a header and a row lost the second table's text; an uncaptioned ruled frame took
+the next table's caption; closing the app mid-read waited for every queued table page, and a
+late submit could fail the document. The fixes for the second and third use one rule (a table
+replaces only its longest unbroken run of matching lines). The reviewer's suggested caption
+anchor and box-text check each lowered keyword hits (31 and 29), so they were not used; the run
+rule fixes both bugs with tests and keeps 32. One changed test assertion: the merged-header unit
+test's input no longer puts an unrelated line between two rows, because such a line now ends
+the run by design. Refuted: the pool-agreement test passing without the pool (it does run the
+pool); STATUS lacking timings (recorded above). The fixes changed chunks again (DS8626 277 to
+293 chunks), so `CHUNKER_VERSION` is 4.
+
+### Real run
+
+- Opening the Stage 3 folder in the app with the version-3 code: ES0182 and SLAU445 were
+  re-read and re-embedded in the background by themselves ("Reading SLAU445: page 247 of 676",
+  "Embedding ES0182"); DS8626 uploaded meanwhile showed as "Waiting".
+- **Ollama fault, not this stage**: the embedding then failed with "Ollama returned HTTP 400:
+  Post .../tokenize ... connection was forcibly closed". It reproduced with Stage 3's chunker on
+  the same text (8 of 8 batches of 8 failed), so the chunks were not the cause. Ollama had been
+  upgraded from 0.40.23 to 0.40.24 during the run and several models were removed. The app
+  handled it as designed: every document stayed searchable by keyword, with the message and Try
+  again. Tyler allowed reinstalling the embedding model (relayed from a side chat); unloading it
+  (`ollama stop qwen3-embedding:0.6b`) so Ollama started a fresh runner was enough, and nothing
+  was reinstalled.
+- With the final code (`CHUNKER_VERSION` 4), `manual-assistant add` with no files re-read and
+  re-embedded all three documents in 75 s (DS8626 293 chunks, ES0182 113, SLAU445 997).
+- "What are the alternate functions of pin PA2?" with `qwen2.5:7b`, hybrid search: USART2_TX,
+  TIM5_CH3, TIM9_CH1, TIM2_CH3, ETH_MDIO and EVENTOUT, citing `DS8626 p. 64 · Table 9.
+  Alternate function mapping` with its header row repeated in the excerpt (extra end-to-end
+  check: pass).
+
+### Gates
+
+```
+> pytest
+261 passed, 1 warning
+> ruff check .
+All checks passed!
+> ruff format --check .
+45 files already formatted
+> python evals/run_evals.py keyword-check
+keyword recall@5: 32/37 = 0.865 (floor 0.86)
+missed: s01 s04 r01 r02 b03
+```
+
+Keyword hits rose from 31 to 32 (b01, a tuning question), so `KEYWORD_RECALL_FLOOR` went from
+0.83 to 0.86, as CLAUDE.md says. Every Build and Done-when item is demonstrated: tables found
+with pdfplumber while pypdf supplies the text (`test_ingest`); every piece of a split table
+carries the caption and header (the Done-when test with its negative control, the multi-page
+continued table, empty edge cells); `CHUNKER_VERSION` bumped and the library re-chunks from the
+stored PDFs in the background (real run); seconds per page before and after (above); README
+Limitations and "What has changed since the snapshot" updated.
 
 ## Stage 5: check the source
 

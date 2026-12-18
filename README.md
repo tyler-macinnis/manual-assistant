@@ -280,9 +280,9 @@ value. If st.com cannot be reached, that job is skipped, not failed.
   merged data cells and diagrams are still read as loose text, so those are where wrong answers
   are most likely. Rotated header words can come out in the wrong order. Reading uses up to 4
   worker processes. On the development laptop (32 logical CPUs, 2026-12-18, best of 3, wall
-  clock) DS8626 reads in 11.7 ms per page with tables against 8.3 ms before (1.4x), and SLAU445
-  (676 pages) in 10.1 against 6.6 ms (1.5x). With one worker process it is about 3x slower than
-  before.
+  clock) DS8626 reads in 14.6 ms per page with tables against 8.4 ms before (1.7x), and SLAU445
+  (676 pages) in 10.5 against 6.6 ms (1.6x). With one worker process, as on a two-core laptop,
+  it is about 3.3x slower than before.
 - **The eval set is small** and was written by the same author as the prompt,
   with an AI agent's help.
   [evals/my_questions.json](evals/my_questions.json) has 10 empty entries for
