@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import tempfile
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
@@ -68,20 +72,25 @@ def status(request: Request) -> Response:
 def upload(
     request: Request, files: Annotated[list[UploadFile | str] | None, File()] = None
 ) -> Response:
-    """htmx posts here and swaps the answer into the status region."""
+    """htmx posts here and swaps the answer into the status region. Each PDF is streamed to
+    its own file in uploads/, so a large one is never held in memory."""
     indexer = request.app.state.indexer
     refused, good = [], []
     # A str is the empty part a browser sends when no file was chosen.
     for file in (f for f in files or [] if not isinstance(f, str)):
         name = doc_name(file.filename or "")  # the uploaded name goes no further than this
-        data = file.file.read()
-        if not data.startswith(b"%PDF-"):
+        if file.file.read(5) != b"%PDF-":
             refused.append((name, f"{name} is not a PDF."))
-        else:
-            good.append((name, data))
+            continue
+        file.file.seek(0)
+        # A random name: the uploaded one is untrusted.
+        fd, path = tempfile.mkstemp(suffix=".pdf", dir=request.app.state.uploads)
+        with os.fdopen(fd, "wb") as out:
+            shutil.copyfileobj(file.file, out, 1 << 20)
+        good.append((name, Path(path)))
     indexer.refused = refused  # each upload starts a new list
-    for name, data in good:
-        indexer.add(f"{name}.pdf", data)
+    for name, path in good:
+        indexer.add(f"{name}.pdf", path)
     return render(request, "_status.html", **_status(request))
 
 

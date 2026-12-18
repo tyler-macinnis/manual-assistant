@@ -38,6 +38,10 @@
   <input id="ollama_url" name="ollama_url" type="url" required value="{{ values.ollama_url }}">
   <label for="context_tokens">Context size (tokens)</label>
   <input id="context_tokens" name="context_tokens" type="number" min="1" step="1" required value="{{ values.context_tokens }}">
+  <h2>Documents</h2>
+  <label for="max_pages">Page limit per document (0 = no limit)</label>
+  <input id="max_pages" name="max_pages" type="number" min="0" step="1" required value="{{ values.max_pages }}">
+  <p class="hint">A new limit also applies to the documents already added: those it changes are read again.</p>
   <p><button type="submit">Save</button></p>
 </form>
 

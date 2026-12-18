@@ -15,11 +15,12 @@ from jinja2 import StrictUndefined
 
 from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, OLLAMA_URL
 from manual_assistant.library import LibraryError
-from manual_assistant.web import bind_local, core
+from manual_assistant.web import bind_local, close, core, create_app
 from manual_assistant.web.core import setup_state, templates
 
 from .fakes import FakeClient
 from .pdfgen import make_pdf
+from .test_library import SECTIONS
 from .web import add_doc, browser, make_app
 
 WEB = Path(core.__file__).parent
@@ -252,6 +253,106 @@ def test_indexer_survives_a_failing_job(tmp_path, monkeypatch):
         monkeypatch.undo()
         add_doc(app, "m", VOLTS)
         assert [d.name for d in app.state.lib.documents()] == ["m"]
+
+
+def test_indexer_add_deletes_the_file_even_when_the_job_fails(tmp_path, monkeypatch):
+    with make_app(tmp_path) as app:
+        indexer = app.state.indexer
+        upload = tmp_path / "upload.tmp"
+        upload.write_bytes(VOLTS)
+        indexer.add("m.pdf", upload)
+        indexer.wait()
+        assert not upload.exists()
+        assert [(d.name, d.status) for d in app.state.lib.documents()] == [("m", "ready")]
+
+        def broken(*args, **kwargs):
+            raise LibraryError("disk full")
+
+        monkeypatch.setattr(indexer.lib, "add", broken)
+        upload.write_bytes(VOLTS)
+        indexer.add("n.pdf", upload)
+        indexer.wait()
+        assert not upload.exists() and indexer.note == "Indexing stopped: disk full"
+
+
+class GatedClient(FakeClient):
+    """Embedding waits for release; started is set when a call is waiting."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started, self.release = threading.Event(), threading.Event()
+
+    def embed(self, model, texts):
+        self.started.set()
+        self.release.wait(10)
+        return super().embed(model, texts)
+
+
+def test_remove_cuts_embedding_at_the_next_batch_and_the_others_resume(tmp_path):
+    client = GatedClient()
+    with make_app(tmp_path, client) as app:
+        app.state.lib.set_settings(embed_model="fake-embed")
+        indexer = app.state.indexer
+        indexer.add("keep.pdf", SECTIONS)  # 7 batches
+        assert client.started.wait(10)  # its first batch is waiting
+        indexer.add("gone.pdf", VOLTS)
+        indexer.remove("gone")  # waits behind the add, but cuts keep's embedding now
+        client.release.set()
+        indexer.wait()
+
+        (doc,) = app.state.lib.documents()
+        assert (doc.name, doc.status, doc.embedded) == ("keep", "ready", True)
+        embedded = [text for call in client.embed_calls for text in call]
+        assert len(client.embed_calls) == 7 and len(embedded) == len(set(embedded))
+        # Uncut, keep's job would have finished, then gone's add would have embedded gone.
+        assert not any("volts" in text for text in embedded)
+
+
+def test_remove_cuts_the_document_being_embedded(tmp_path):
+    client = GatedClient()
+    with make_app(tmp_path, client) as app:
+        app.state.lib.set_settings(embed_model="fake-embed")
+        indexer = app.state.indexer
+        indexer.add("gone.pdf", SECTIONS)
+        assert client.started.wait(10)
+        indexer.remove("gone")
+        client.release.set()
+        indexer.wait()
+        assert len(client.embed_calls) == 1  # the batch in flight, then no more
+        assert app.state.lib.documents() == []
+        assert list((tmp_path / "data" / "pdfs").iterdir()) == []
+
+
+def test_stop_cuts_embedding_and_drops_the_queue(tmp_path):
+    client = GatedClient()
+    with make_app(tmp_path, client) as app:
+        app.state.lib.set_settings(embed_model="fake-embed")
+        indexer = app.state.indexer
+        indexer.add("m.pdf", SECTIONS)
+        assert client.started.wait(10)
+        indexer.add("later.pdf", VOLTS)  # dropped: queued uploads are not resumed
+        threading.Timer(0.2, client.release.set).start()
+        assert indexer.stop() is True  # the thread ended
+        assert len(client.embed_calls) == 1
+        assert [(d.name, d.status) for d in app.state.lib.documents()] == [("m", "embedding")]
+        assert not indexer.busy
+
+
+def test_close_leaves_the_indexer_library_open_while_its_thread_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "STOP_WAIT", 0.1)
+    client = GatedClient()
+    app = create_app(tmp_path / "data", client)
+    try:
+        app.state.lib.set_settings(embed_model="fake-embed")
+        app.state.indexer.add("m.pdf", SECTIONS)
+        assert client.started.wait(10)
+        close(app)  # the batch is still in flight
+        app.state.indexer.lib.documents()  # not closed under the thread
+    finally:
+        client.release.set()
+        app.state.indexer._thread.join(10)
+        app.state.indexer.lib.close()
+    assert not app.state.indexer._thread.is_alive()
 
 
 def test_indexer_removes_one_or_all(tmp_path):

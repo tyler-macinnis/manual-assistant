@@ -174,6 +174,71 @@ def test_empty_library_starts_no_job(tmp_path):
         assert app.state.jobs == {}
 
 
+class IndexerHeld(FakeClient):
+    """Embedding on the indexer's thread waits for release; a question's embedding does not."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.held, self.release = threading.Event(), threading.Event()
+
+    def embed(self, model, texts):
+        if threading.current_thread().name == "indexer" and not self.release.is_set():
+            self.held.set()
+            self.release.wait(10)
+        return super().embed(model, texts)
+
+
+OTHER = make_pdf([["1 Supply", "The gadget runs at up to 48 volts."]], outline=[("1 Supply", 0)])
+
+
+def upload(c, name: str, pdf: bytes) -> None:
+    c.post("/library/upload", files=[("files", (name, pdf, "application/pdf"))])
+
+
+def test_a_question_is_answered_while_another_document_indexes(tmp_path):
+    client = IndexerHeld([reply(["m:0"])])
+    with make_app(tmp_path, client) as app:
+        client.release.set()
+        ready(app)  # document A, m: ready with vectors
+        client.release.clear()
+        c = browser(app)
+        upload(c, "b.pdf", OTHER)  # document B: held while it embeds
+        assert client.held.wait(10)
+        assert {d.name: d.status for d in app.state.lib.documents()} == {
+            "b": "embedding",
+            "m": "ready",
+        }
+
+        job = start(c, "How many volts?")
+        html = finish(c, job)[-1]
+        answer = app.state.jobs[job].answer
+        assert answer.mode == "hybrid" and "keyword and embedding search" in html
+        assert ANSWER in html and 'href="/pdf?name=m#page=1"' in html
+        assert {chunk.doc for chunk in answer.retrieved} == {"m"}
+        assert "48 volts" not in html and "name=b" not in html
+
+        client.release.set()
+        app.state.indexer.wait()
+        assert {d.status for d in app.state.lib.documents()} == {"ready"}
+
+
+def test_documents_still_indexing_are_not_an_empty_library(tmp_path):
+    client = IndexerHeld()
+    with make_app(tmp_path, client) as app:
+        app.state.lib.set_settings(embed_model="fake-embed")
+        c = browser(app)
+        upload(c, "b.pdf", OTHER)
+        assert client.held.wait(10)
+        waiting = "Your documents are still being indexed. Ask again when the"
+        for r in (c.get("/"), c.post("/ask", data={"question": "How many volts?"})):
+            assert r.status_code == 200 and waiting in r.text
+            assert "shows them ready" in r.text and "library is empty" not in r.text
+        assert app.state.jobs == {}
+        client.release.set()
+        app.state.indexer.wait()
+        assert waiting not in c.get("/").text
+
+
 def test_unknown_job(tmp_path):
     with make_app(tmp_path) as app:
         c = browser(app)

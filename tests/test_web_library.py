@@ -1,12 +1,16 @@
 """The Library page: upload, refusals, progress, remove, and the PDF route."""
 
 import hashlib
+import os
 import threading
+import time
 
+from manual_assistant import library
 from manual_assistant.web import core
 
 from .fakes import FakeClient
 from .pdfgen import make_pdf
+from .test_library import SECTIONS
 from .web import add_doc, browser, make_app
 
 VOLTS = make_pdf([["1 Ratings", "The widget runs at up to 12 volts."]], outline=[("1 Ratings", 0)])
@@ -48,6 +52,41 @@ def test_upload_lists_pages_chunks_and_warning_and_stores_by_hash(tmp_path, monk
         assert "x_script has 2 pages; only the first 1 were indexed." in html
         assert "<script>" not in html.replace('<script src="/static/htmx.min.js">', "")
         assert stored(tmp_path) == [hashlib.sha256(TWO_PAGES).hexdigest() + ".pdf"]
+
+
+def test_upload_is_streamed_to_a_random_file_that_the_job_deletes(tmp_path, monkeypatch):
+    given = []
+    original = core.Indexer.add
+
+    def spy(self, filename, source):
+        given.append((filename, source, source.read_bytes()))
+        original(self, filename, source)
+
+    monkeypatch.setattr(core.Indexer, "add", spy)
+    with make_app(tmp_path) as app:
+        uploads = tmp_path / "data" / "uploads"
+        upload(browser(app), ("manual.pdf", VOLTS), ("other.pdf", TWO_PAGES))
+        app.state.indexer.wait()
+        assert [(f, p.parent, data) for f, p, data in given] == [
+            ("manual.pdf", uploads, VOLTS),
+            ("other.pdf", uploads, TWO_PAGES),
+        ]
+        assert all("manual" not in p.name and "other" not in p.name for _, p, _ in given)
+        assert list(uploads.iterdir()) == []
+        assert [d.name for d in app.state.lib.documents()] == ["manual", "other"]
+
+
+def test_create_app_deletes_old_uploads_only(tmp_path):
+    uploads = tmp_path / "data" / "uploads"
+    uploads.mkdir(parents=True)
+    old, recent = uploads / "old.tmp", uploads / "recent.tmp"
+    for file in (old, recent):
+        file.write_bytes(VOLTS)
+    hours_ago = time.time() - library.ORPHAN_AGE - 60
+    os.utime(old, (hours_ago, hours_ago))
+    with make_app(tmp_path):
+        # A recent one may be another serve's upload, still in its queue.
+        assert list(uploads.iterdir()) == [recent]
 
 
 def test_upload_refusals_with_their_reason(tmp_path):
@@ -114,6 +153,43 @@ def test_status_polls_with_progress_while_embedding_then_stops(tmp_path):
         assert "hx-trigger" not in r.text and "<progress" not in r.text
         assert r.headers["hx-refresh"] == "true"  # so the table shows the result
         assert "hybrid" in c.get("/library").text
+
+
+class HeldAfter(FakeClient):
+    """Embedding calls pass until `free` have been made; then each waits for release."""
+
+    def __init__(self, free: int) -> None:
+        super().__init__()
+        self.free = free
+        self.held, self.release = threading.Event(), threading.Event()
+
+    def embed(self, model, texts):
+        if len(self.embed_calls) >= self.free:
+            self.held.set()
+            self.release.wait(10)
+        return super().embed(model, texts)
+
+
+def test_resumed_embedding_progress_counts_the_chunks_saved_before(tmp_path):
+    client = HeldAfter(free=3)
+    with make_app(tmp_path, client) as app:
+        lib = app.state.lib
+        lib.set_settings(embed_model="fake-embed")
+        lib.add(SECTIONS, "m.pdf")  # 100 chunks
+        lib.process(stop=lambda: len(client.embed_calls) >= 2)  # 2 batches of 16 saved
+        assert lib.documents()[0].status == "embedding"
+
+        app.state.indexer.process()  # resumes: one batch passes, then it is held
+        assert client.held.wait(10)
+        c = browser(app)
+        status = c.get("/library/status").text
+        assert "Embedding m: chunk 48 of 100" in status
+        assert '<progress id="progress-1" max="100" value="48">' in status
+        assert "<td>embedding</td>" in c.get("/library").text
+
+        client.release.set()
+        app.state.indexer.wait()
+        assert lib.documents()[0].status == "ready"
 
 
 def test_embedding_failure_note_and_try_again(tmp_path):

@@ -3,6 +3,7 @@ Library, the indexing thread and the first-run state."""
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import mimetypes
 import queue
@@ -36,6 +37,7 @@ SECURITY_HEADERS = {
 }
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 RELOAD = "Reload this page."
+STOP_WAIT = 10.0  # seconds stop() waits for the indexer thread
 
 # The Windows registry can map .js to text/plain, and nosniff would then block htmx.
 mimetypes.add_type("text/javascript", ".js")
@@ -158,7 +160,9 @@ class Indexer:
     """Adds, removes and processes in order on one thread with its own Library, so a long
     read or embed never holds the request lock and a remove cannot race an add.
 
-    shortcut: queued uploads are held in memory until read; Stage 3 reads the stored file.
+    remove() and stop() cut embedding at the next batch; the saved batches are resumed.
+    shortcut: an upload still queued when the app stops is dropped (add it again); record
+    a row at upload time if that ever matters.
     """
 
     def __init__(self, lib: Library) -> None:
@@ -167,6 +171,9 @@ class Indexer:
         self.refused: list[tuple[str, str]] = []  # refusals that leave no failed row
         self.note = ""  # why vectors could not be built, or why a job stopped
         self._jobs: queue.Queue[Callable[[], None] | None] = queue.Queue()
+        self._lock = threading.Lock()
+        self._removing = 0  # remove jobs queued and not yet started
+        self._stopping = False
         self._thread = threading.Thread(target=self._run, name="indexer", daemon=True)
         self._thread.start()
 
@@ -175,11 +182,15 @@ class Indexer:
         # Counted by put(), so a page rendered right after a submit already shows busy.
         return self._jobs.unfinished_tasks > 0
 
-    def add(self, filename: str, data: bytes) -> None:
-        self._jobs.put(lambda: self._add(filename, data))
+    def add(self, filename: str, source: bytes | Path) -> None:
+        """A Path is an upload's own file: the job deletes it, whatever happens."""
+        self._jobs.put(lambda: self._add(filename, source))
 
     def remove(self, name: str | None) -> None:
-        """None removes every document."""
+        """None removes every document. Waits behind queued adds, but cuts the embedding
+        in progress at its next batch; the remove job then resumes it."""
+        with self._lock:
+            self._removing += 1
         self._jobs.put(lambda: self._remove(name))
 
     def process(self) -> None:
@@ -192,9 +203,20 @@ class Indexer:
                 raise TimeoutError("The indexer is still busy.")
             time.sleep(0.01)
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
+        """Drop the queued jobs, cut embedding at the next batch, and wait for the thread.
+        True if it ended: a read in progress cannot be cut and may outlast the wait."""
+        self._stopping = True
+        with contextlib.suppress(queue.Empty):
+            while True:
+                self._jobs.get_nowait()
+                self._jobs.task_done()
         self._jobs.put(None)
-        self._thread.join(timeout=10)
+        self._thread.join(timeout=STOP_WAIT)
+        return not self._thread.is_alive()
+
+    def _stop(self) -> bool:
+        return self._stopping or self._removing > 0
 
     def _run(self) -> None:
         while (job := self._jobs.get()) is not None:
@@ -210,8 +232,14 @@ class Indexer:
     def _progress(self, name: str, stage: str, done: int, total: int) -> None:
         self.progress[name] = (stage, done, total)
 
-    def _add(self, filename: str, data: bytes) -> None:
-        info = self.lib.add(data, filename, self._progress)
+    def _add(self, filename: str, source: bytes | Path) -> None:
+        try:
+            info = self.lib.add(source, filename, self._progress)
+        finally:
+            if isinstance(source, Path):
+                # Open in another program on Windows: create_app deletes it later.
+                with contextlib.suppress(PermissionError):
+                    source.unlink(missing_ok=True)
         # A refused replacement or a second name for the same file leaves no failed row.
         if info.status == "failed" and not any(
             d.name == info.name and d.sha256 == info.sha256 for d in self.lib.documents()
@@ -220,12 +248,15 @@ class Indexer:
         self._process()
 
     def _remove(self, name: str | None) -> None:
+        with self._lock:
+            self._removing -= 1
         for doc in self.lib.documents():
             if name is None or doc.name == name:
                 self.lib.remove(doc.name)
+        self._process()  # resume the embedding this remove cut
 
     def _process(self) -> None:
-        self.note = self.lib.process(self._progress)
+        self.note = self.lib.process(self._progress, self._stop)
 
 
 @dataclass
