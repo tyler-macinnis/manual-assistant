@@ -1,0 +1,21 @@
+{# The polled status region: progress and refusals, never a form. Polls only while the
+   indexer is busy. Names and reasons come from filenames, PDFs and Ollama: untrusted. #}
+{% set labels = {"queued": "Waiting", "reading": "Reading", "embedding": "Embedding"} %}
+<div id="status"{% if busy %} hx-get="/library/status" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+  <div hx-disable>
+    {% for name, (stage, done, total) in working.items() %}
+    <p class="progress"><label for="progress-{{ loop.index }}">{{ labels[stage] }} {{ name }}
+      {%- if done is not none %}: {{ "page" if stage == "reading" else "chunk" }} {{ "{:,}".format(done) }} of {{ "{:,}".format(total) }}{% endif %}</label>
+      {% if done is not none %}<progress id="progress-{{ loop.index }}" max="{{ total }}" value="{{ done }}"></progress>
+      {%- else %}<progress id="progress-{{ loop.index }}"></progress>{% endif %}</p>
+    {% else %}
+    {% if busy %}<p>Indexing: waiting for the next step.</p>{% endif %}
+    {% endfor %}
+    {% if refused %}
+    <div class="error">
+      <p>Not added:</p>
+      <ul>{% for _name, reason in refused %}<li>{{ reason }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+  </div>
+</div>

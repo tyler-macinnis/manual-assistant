@@ -1,0 +1,47 @@
+{# The documents table. Not polled: it holds forms. Names, reasons and warnings come from
+   filenames and PDFs, so the whole table sits inside hx-disable; plain forms still work. #}
+{% from "_macros.html" import csrf_field with context %}
+<section aria-labelledby="docs-title" hx-disable>
+  <h2 id="docs-title">Documents</h2>
+  {% if docs %}
+  <table>
+    <thead>
+      <tr><th>Name</th><th>Status</th><th class="num">Pages</th><th class="num">Chunks</th><th>Search</th><th>Added</th><th><span class="visually-hidden">Actions</span></th></tr>
+    </thead>
+    <tbody>
+      {% for d in docs %}
+      <tr>
+        <td>{{ d.name }}</td>
+        <td>{{ d.status }}</td>
+        <td class="num">{{ d.pages }}</td><td class="num">{{ d.chunks }}</td>
+        <td>{{ "hybrid" if d.status == "ready" and d.embedded else "keyword only" if d.status == "ready" else "" }}</td>
+        <td>{{ d.added_at[:10] }}</td>
+        <td>
+          {% if d.status != "failed" %}<a href="/pdf?{{ {"name": d.name}|urlencode }}" target="_blank" rel="noopener">Open PDF<span class="visually-hidden"> {{ d.name }} (opens in a new tab)</span></a>{% endif %}
+          <details class="confirm">
+            <summary>Remove<span class="visually-hidden"> {{ d.name }}</span></summary>
+            <form method="post" action="/library/remove">
+              {{ csrf_field() }}
+              <input type="hidden" name="name" value="{{ d.name }}">
+              <button type="submit" class="danger">Yes, remove {{ d.name }}</button>
+            </form>
+          </details>
+        </td>
+      </tr>
+      {% if d.error %}<tr class="warning"><td colspan="7">{{ d.error }}</td></tr>{% endif %}
+      {% for w in d.warnings %}<tr class="warning"><td colspan="7">{{ w }}</td></tr>{% endfor %}
+      {% endfor %}
+    </tbody>
+  </table>
+  <details class="confirm">
+    <summary>Remove all documents</summary>
+    <p>This removes every document and its stored PDF. History is kept.</p>
+    <form method="post" action="/library/remove-all">
+      {{ csrf_field() }}
+      <button type="submit" class="danger">Yes, remove all {{ docs|length }} documents</button>
+    </form>
+  </details>
+  {% else %}
+  <p>No documents yet. Add a PDF above.</p>
+  {% endif %}
+</section>
