@@ -3,7 +3,6 @@
 import hashlib
 import threading
 
-from manual_assistant import ingest
 from manual_assistant.web import core
 
 from .fakes import FakeClient
@@ -35,7 +34,7 @@ def test_page_has_a_labelled_upload_form(tmp_path):
 
 
 def test_upload_lists_pages_chunks_and_warning_and_stores_by_hash(tmp_path, monkeypatch):
-    monkeypatch.setattr(ingest, "MAX_PAGES", 1)
+    core.Library(tmp_path / "data", FakeClient()).set_settings(max_pages=1)
     with make_app(tmp_path) as app:
         c = browser(app)
         r = upload(c, ("..\\..\\x<script>.pdf", TWO_PAGES))

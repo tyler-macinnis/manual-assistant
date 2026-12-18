@@ -78,11 +78,11 @@ FIXTURES = {
     "long": long,
 }
 # Keyword arguments for read_pdf, per fixture.
-OPTIONS: dict[str, dict] = {"long": {}}
+OPTIONS: dict[str, dict] = {"long": {"max_pages": 300}}  # the old default cap
 
 
-def chunked(name: str) -> dict:
-    doc = read_pdf(FIXTURES[name](), name, **OPTIONS.get(name, {}))
+def chunked(name: str, source: bytes | Path | None = None) -> dict:
+    doc = read_pdf(source or FIXTURES[name](), name, **OPTIONS.get(name, {}))
     return {
         "pages": doc.pages,
         "warnings": doc.warnings,
@@ -91,8 +91,12 @@ def chunked(name: str) -> dict:
 
 
 @pytest.mark.parametrize("name", FIXTURES)
-def test_chunks_match_the_reference(name):
-    assert chunked(name) == json.loads(REFERENCE.read_text(encoding="utf-8"))[name]
+def test_chunks_match_the_reference(name, tmp_path):
+    expected = json.loads(REFERENCE.read_text(encoding="utf-8"))[name]
+    assert chunked(name) == expected
+    path = tmp_path / f"{name}.pdf"
+    path.write_bytes(FIXTURES[name]())
+    assert chunked(name, path) == expected
 
 
 if __name__ == "__main__":

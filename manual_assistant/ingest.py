@@ -10,13 +10,13 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import pairwise
+from pathlib import Path
 
 from pypdf import PdfReader
 
 # pypdf warns about fonts it cannot fully decode on nearly every page.
 logging.getLogger("pypdf").setLevel(logging.ERROR)
 
-MAX_PAGES = 300
 CHUNK_CHARS = 1500  # target size when a section has to be split
 WHOLE_CHARS = 2400  # a section (often a table) up to this size stays in one chunk
 OVERLAP_LINES = 2
@@ -74,15 +74,24 @@ def doc_name(filename: str) -> str:
     return re.sub(r"[^A-Za-z0-9.-]+", "_", stem).strip("_") or "document"
 
 
-def read_pdf(data: bytes, name: str, progress: Progress | None = None) -> Document:
-    """Split a PDF into chunks.
+def read_pdf(
+    source: bytes | Path, name: str, progress: Progress | None = None, max_pages: int = 0
+) -> Document:
+    """Split a PDF, given as bytes or a path, into chunks. Reads only the first max_pages
+    pages when that is above 0.
 
     Raises NoTextLayer for a scan and ValueError for a file pypdf cannot read.
     """
     try:
-        reader = PdfReader(io.BytesIO(data))
+        if isinstance(source, bytes):
+            sha = hashlib.sha256(source).hexdigest()
+            reader = PdfReader(io.BytesIO(source))
+        else:
+            with open(source, "rb") as file:
+                sha = hashlib.file_digest(file, "sha256").hexdigest()
+            reader = PdfReader(source)
         total = len(reader.pages)
-        count = min(total, MAX_PAGES)
+        count = min(total, max_pages) if max_pages > 0 else total
         pages = []
         for i in range(count):
             pages.append(reader.pages[i].extract_text() or "")
@@ -92,8 +101,8 @@ def read_pdf(data: bytes, name: str, progress: Progress | None = None) -> Docume
         raise ValueError(f"{name} could not be read as a PDF: {exc}") from exc
 
     warnings = []
-    if total > MAX_PAGES:
-        warnings.append(f"{name} has {total} pages; only the first {MAX_PAGES} were indexed.")
+    if count < total:
+        warnings.append(f"{name} has {total} pages; only the first {count} were indexed.")
     if sum(len(p.strip()) for p in pages) < 20 * len(pages):
         raise NoTextLayer(
             f"{name} has no text layer (it looks like a scan), so it cannot be "
@@ -142,7 +151,7 @@ def read_pdf(data: bytes, name: str, progress: Progress | None = None) -> Docume
                     text="\n".join(text for _, text in part),
                 )
             )
-    return Document(name, hashlib.sha256(data).hexdigest(), count, chunks, warnings)
+    return Document(name, sha, count, chunks, warnings)
 
 
 def _body_lines(pages: list[str]) -> list[Line]:

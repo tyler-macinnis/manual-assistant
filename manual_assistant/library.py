@@ -1,23 +1,30 @@
 """The library: a per-user data folder holding the PDFs, their chunks and vectors, the
 settings and the history. No interface code: the command line and the app both call this.
 
-    <data>/library.sqlite      Cache's docs and vectors tables, plus documents, history, settings
+    <data>/library.sqlite      Cache's docs table (chunks), chunk_vectors (saved batch by
+                               batch), documents, history, settings
     <data>/pdfs/<sha256>.pdf   each PDF as added, named by content
 """
 
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
+import io
 import json
 import os
 import sqlite3
 import sys
+import tempfile
 import time
+from array import array
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+import numpy as np
 
 from . import answer as answering
 from . import index
@@ -30,8 +37,8 @@ from .client import (
     LLMClient,
     OllamaClient,
 )
-from .index import TOP_K, Cache, Index, _unit, prefixes
-from .ingest import Chunk, Document, NoTextLayer, doc_name
+from .index import EMBED_BATCH, TOP_K, Cache, Index, _unit, prefixes
+from .ingest import Chunk, Document, NoTextLayer, doc_name, read_pdf
 
 Progress = Callable[[str, str, int, int], None]  # (document, "reading" | "embedding", done, total)
 
@@ -39,6 +46,10 @@ ADD_AGAIN = "Add the file again: manual-assistant add FILE.pdf"
 ORPHAN_AGE = 3600.0  # seconds: older than any add() still reading its file
 PASSAGES = "These are the matching passages."
 CHECK_OLLAMA = "Check Ollama, then ask again (manual-assistant models --test)."
+INDEXING = (
+    "Your documents are still being indexed. Ask again when the Library page shows them "
+    "ready (manual-assistant list)."
+)
 
 
 class LibraryError(Exception):
@@ -70,9 +81,31 @@ def _create_tables(db: sqlite3.Connection) -> None:
     db.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
 
 
+def _vector_batches(db: sqlite3.Connection) -> None:
+    """Vectors saved batch by batch, so indexing resumes; and the page limit each document was
+    read with, so a new limit can be applied to it."""
+    db.execute(
+        "CREATE TABLE chunk_vectors (sha TEXT NOT NULL, version INTEGER NOT NULL, "
+        "model TEXT NOT NULL, start INTEGER NOT NULL, count INTEGER NOT NULL, "
+        "dim INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (sha, version, model, start))"
+    )
+    db.execute("ALTER TABLE documents ADD COLUMN max_pages INTEGER NOT NULL DEFAULT 0")
+    db.execute("UPDATE documents SET max_pages = 300")  # the cap every document was read with
+    tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
+    if {"docs", "vectors"} <= tables:  # a folder Cache has written to
+        # Each whole-document set becomes one batch, so nothing is embedded again.
+        db.execute(
+            "INSERT INTO chunk_vectors SELECT v.sha, v.version, v.model, 0, "
+            "length(v.data) / (4 * v.dim), v.dim, v.data "
+            "FROM vectors v JOIN docs d ON d.sha = v.sha AND d.version = v.version "
+            "WHERE v.dim > 0 AND length(v.data) = json_array_length(d.chunks) * v.dim * 4"
+        )
+        db.execute("DELETE FROM vectors")
+
+
 # Step i takes the schema from version i to i + 1. Append steps; never edit an old one.
 # Steps use execute(), not executescript(), which commits and would end migrate()'s transaction.
-MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_create_tables]
+MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_create_tables, _vector_batches]
 
 
 def migrate(
@@ -143,6 +176,7 @@ class Settings:
     embed_model: str  # "" = none
     ollama_url: str
     context_tokens: int
+    max_pages: int = 0  # pages read per document; 0 = every page
 
 
 @dataclass
@@ -157,12 +191,6 @@ class ModelTest:
     ok: bool
     seconds: float
     error: str
-
-
-def _write(pdf: Path, data: bytes) -> None:
-    temp = pdf.with_suffix(".tmp")
-    temp.write_bytes(data)
-    os.replace(temp, pdf)  # never a half-written PDF under its final name
 
 
 def _age(path: Path) -> float:
@@ -200,95 +228,127 @@ class Library:
         self.cache = Cache(path)
         self.db = self.cache.db
         # Chunks from another chunker version (or a crash mid-add) are read again by process().
+        # A document left "embedding" by a kill keeps that status: process() resumes it.
         with self.db:
             self.db.execute(
                 "UPDATE documents SET status = 'queued' WHERE status IN ('ready', 'embedding') "
                 "AND sha NOT IN (SELECT sha FROM docs WHERE version = ?)",
                 (index.CHUNKER_VERSION,),
             )
-            # A process killed while embedding leaves this status; process() redoes the vectors.
-            self.db.execute("UPDATE documents SET status = 'ready' WHERE status = 'embedding'")
+        # The index _index() keeps in memory, and the keys it was built for.
+        self._base, self._sizes, self._keyword_key = Index([]), {}, None
+        self._matrix: np.ndarray | None = None
+        self._vectors_key: tuple | None = None
 
     def close(self) -> None:
         self.db.close()
 
     # Documents
 
-    def add(self, data: bytes, filename: str, progress: Progress | None = None) -> DocInfo:
-        """Store and read a PDF. A refused file comes back as "failed" with the reason.
+    def add(self, source: bytes | Path, filename: str, progress: Progress | None = None) -> DocInfo:
+        """Store and read a PDF, given as bytes or a path. A refused file comes back as "failed"
+        with the reason; a path that cannot be read raises OSError.
 
-        Calls no model: run process() afterwards to build its vectors.
+        Calls no model: the document joins search when process() has embedded it. While a new
+        revision of a document is read, the old one stays searchable.
         """
-        name, sha = doc_name(filename), hashlib.sha256(data).hexdigest()
-        old = self.db.execute(
-            "SELECT sha, status FROM documents WHERE name = ?", (name,)
-        ).fetchone()
-        if old and old[0] == sha and old[1] != "failed":
-            if self._stored(sha) is None:  # adding it again is how a lost copy is restored
-                _write(self._pdf(sha), data)
-            return self._info(name)
-        other = self.db.execute(
-            "SELECT name FROM documents WHERE sha = ? AND name != ? AND status != 'failed'",
-            (sha, name),
-        ).fetchone()
-        if other:
-            # Cache keeps chunks per file, so two names would share and steal them.
-            reason = (
-                f"This file is already in the library as {other[0]}. To keep it as {name} "
-                f"instead: manual-assistant remove {other[0]}, then add it again."
-            )
-            return DocInfo(name, sha, "failed", reason, 0, 0, [], "", False)
+        name = doc_name(filename)
+        sha, temp = self._copy(source)
+        try:
+            old = self.db.execute(
+                "SELECT sha, status FROM documents WHERE name = ?", (name,)
+            ).fetchone()
+            if old and old[0] == sha and old[1] != "failed":
+                self._place(temp, sha)  # adding it again is how a lost copy is restored
+                return self._info(name)
+            other = self.db.execute(
+                "SELECT name FROM documents WHERE sha = ? AND name != ? AND status != 'failed'",
+                (sha, name),
+            ).fetchone()
+            if other:
+                # Chunks are kept per file, so two names would share and steal them.
+                reason = (
+                    f"This file is already in the library as {other[0]}. To keep it as {name} "
+                    f"instead: manual-assistant remove {other[0]}, then add it again."
+                )
+                return DocInfo(name, sha, "failed", reason, 0, 0, [], "", False)
+            self._place(temp, sha)
+        finally:
+            temp.unlink(missing_ok=True)
 
         replacing = old is not None and old[1] != "failed"
-        pdf = self._pdf(sha)
-        if not pdf.exists():
-            _write(pdf, data)
+        cap = self._max_pages()
         if not replacing:
             with self.db:  # REPLACE also drops a failed row of this file under another name
                 self.db.execute(
-                    "INSERT OR REPLACE INTO documents VALUES (?, ?, 'reading', '', ?)",
-                    (name, sha, _now()),
+                    "INSERT OR REPLACE INTO documents (name, sha, status, error, added_at, "
+                    "max_pages) VALUES (?, ?, 'reading', '', ?, ?)",
+                    (name, sha, _now(), cap),
                 )
         try:
-            # Cache.load reads before it deletes, so a refused file leaves the old one intact.
-            self.cache.load(data, name, _stage(progress, name, "reading"))
+            # Read before anything is deleted, so a refused file leaves the old one intact.
+            doc = read_pdf(self._pdf(sha), name, _stage(progress, name, "reading"), cap)
         except (NoTextLayer, ValueError) as exc:
-            _remove_file(pdf)
+            _remove_file(self._pdf(sha))
             if replacing:
                 return DocInfo(name, sha, "failed", str(exc), 0, 0, [], "", False)
             self._set(name, "failed", str(exc))
             return self._info(name)
         with self.db:
+            if old and old[0] != sha:
+                self._drop(old[0])  # one revision per name: their chunk ids would collide
+            self._save(doc, sha)
             self.db.execute(
-                "INSERT OR REPLACE INTO documents VALUES (?, ?, 'ready', '', ?)",
-                (name, sha, _now()),
+                "INSERT OR REPLACE INTO documents (name, sha, status, error, added_at, max_pages) "
+                "VALUES (?, ?, 'embedding', '', ?, ?)",
+                (name, sha, _now(), cap),
             )
         if old and old[0] != sha:
             _remove_file(self._pdf(old[0]))
         return self._info(name)
 
-    def process(self, progress: Progress | None = None) -> str:
-        """Read what is queued and embed what has no vectors for the embedding model.
+    def process(
+        self, progress: Progress | None = None, stop: Callable[[], bool] | None = None
+    ) -> str:
+        """Read what is queued, then embed what lacks vectors for the embedding model, one
+        batch at a time. A document joins search when it is done.
 
-        Returns "" or why vectors could not be built; documents stay searchable by keyword.
+        Each batch is saved as it arrives, so a call stopped by stop() (checked before each
+        batch), by a change of embedding model, or by a kill, resumes where it was.
+        Returns "" or why vectors could not be built; documents are then searchable by keyword.
         """
+        cap = self._max_pages()
+        with self.db:
+            # A new page limit applies to the documents it would change: they are read again.
+            self.db.execute(
+                "UPDATE documents SET status = 'queued' WHERE status IN ('ready', 'embedding') "
+                "AND max_pages != ? AND sha IN (SELECT sha FROM docs WHERE version = ? "
+                "AND (pages = documents.max_pages OR (? > 0 AND pages > ?)))",
+                (cap, index.CHUNKER_VERSION, cap, cap),
+            )
         work = self.db.execute(
             "SELECT name, sha FROM documents WHERE status IN ('queued', 'reading')"
         ).fetchall()
         for name, sha in work:
             self._set(name, "reading")
-            data = self._stored(sha)
-            if data is None:
+            if not self._intact(sha):
                 self._set(
                     name, "failed", f"The stored copy of {name} is missing or changed. {ADD_AGAIN}"
                 )
                 continue
             try:
-                self.cache.load(data, name, _stage(progress, name, "reading"))
+                doc = read_pdf(self._pdf(sha), name, _stage(progress, name, "reading"), cap)
             except (NoTextLayer, ValueError) as exc:
                 self._set(name, "failed", f"{exc} {ADD_AGAIN}")
-            else:
-                self._set(name, "ready")
+                continue
+            with self.db:
+                self._save(doc, sha)
+                # Only if still "reading": another Library may have queued it again meanwhile.
+                self.db.execute(
+                    "UPDATE documents SET status = 'embedding', max_pages = ? "
+                    "WHERE name = ? AND sha = ? AND status = 'reading'",
+                    (cap, name, sha),
+                )
         # A crash during a replacement can leave a file no document names. A recent one
         # may belong to an add() still reading in another process, which names it when done.
         named = {sha for (sha,) in self.db.execute("SELECT sha FROM documents")}
@@ -298,37 +358,42 @@ class Library:
 
         model = self.settings().embed_model
         if not model:
+            self._finish()
             return ""
-        done = self.cache.embedded(model)
-        for doc in self._searchable():
-            if doc.sha256 in done or not doc.chunks:  # nothing to embed, nothing to wait for
-                continue
-            self._set(doc.name, "embedding")
-            try:
-                self.cache.vectors(
-                    doc, model, self._client(), _stage(progress, doc.name, "embedding")
-                )
-            except AIError as exc:
-                # One failed request is enough when Ollama is down: stop, do not try each one.
-                return (
-                    f"Vectors for {model} could not be built ({exc}), so search is by keyword "
-                    "until they are. Check Ollama (manual-assistant models --test), then run "
-                    "the command again."
-                )
-            finally:
-                self._set(doc.name, "ready")
+        # New documents first, so they join search; then ready ones lacking this model's vectors.
+        work = self.db.execute(
+            "SELECT d.name, d.sha FROM documents d JOIN docs c ON c.sha = d.sha AND c.version = ? "
+            "WHERE d.status = 'embedding' OR (d.status = 'ready' AND json_array_length(c.chunks) > "
+            "(SELECT coalesce(sum(v.count), 0) FROM chunk_vectors v "
+            "WHERE v.sha = d.sha AND v.version = c.version AND v.model = ?)) "
+            "ORDER BY d.status = 'ready', d.name",
+            (index.CHUNKER_VERSION, _key(model)),
+        ).fetchall()
+        try:
+            for name, sha in work:
+                if not self._embed(name, sha, model, progress, stop):
+                    return ""  # stopped: the next process() resumes
+                self._finish(name, sha)
+        except Exception as exc:  # noqa: BLE001 - whatever it was, no document may stay hidden
+            self._finish()
+            return (
+                f"Vectors for {model} could not be built ({exc}), so search is by keyword "
+                "until they are. Check Ollama (manual-assistant models --test), then run "
+                "the command again."
+            )
         return ""
 
     def documents(self) -> list[DocInfo]:
         """Every document, by name. Makes no model call."""
         model = self._get("embed_model")
-        embedded = self.cache.embedded(model) if model else set()
         rows = self.db.execute(
             "SELECT d.name, d.sha, d.status, d.error, coalesce(c.pages, 0), "
-            "coalesce(json_array_length(c.chunks), 0), coalesce(c.warnings, '[]'), d.added_at "
+            "coalesce(json_array_length(c.chunks), 0), coalesce(c.warnings, '[]'), d.added_at, "
+            "(SELECT coalesce(sum(v.count), 0) FROM chunk_vectors v "
+            "WHERE v.sha = d.sha AND v.version = ? AND v.model = ?) "
             "FROM documents d LEFT JOIN docs c ON c.sha = d.sha AND c.version = ? "
             "ORDER BY d.name",
-            (index.CHUNKER_VERSION,),
+            (index.CHUNKER_VERSION, _key(model) if model else "", index.CHUNKER_VERSION),
         ).fetchall()
         return [
             DocInfo(
@@ -340,9 +405,9 @@ class Library:
                 chunks,
                 json.loads(warnings),
                 added,
-                sha in embedded,
+                0 < chunks == vectors,
             )
-            for name, sha, status, error, pages, chunks, warnings, added in rows
+            for name, sha, status, error, pages, chunks, warnings, added, vectors in rows
         ]
 
     def remove(self, name: str) -> bool:
@@ -352,7 +417,8 @@ class Library:
             return False
         with self.db:
             self.db.execute("DELETE FROM documents WHERE name = ?", (name,))
-        self.cache.remove(name)
+            self.db.execute("DELETE FROM docs WHERE name = ?", (name,))
+            self._drop(row[0])
         _remove_file(self._pdf(row[0]))
         return True
 
@@ -361,10 +427,11 @@ class Library:
         row = self.db.execute("SELECT sha FROM documents WHERE name = ?", (name,)).fetchone()
         if not row:
             raise LibraryError(f"No document is named {name}. See the names: manual-assistant list")
-        if self._stored(row[0]) is None:
+        if not self._intact(row[0]):
             raise LibraryError(f"The stored copy of {name} is missing or changed. {ADD_AGAIN}")
-        self.cache.remove(name)
-        self._set(name, "queued")
+        with self.db:
+            self._drop(row[0])
+            self.db.execute("UPDATE documents SET status = 'queued' WHERE name = ?", (name,))
 
     # Questions
 
@@ -390,7 +457,14 @@ class Library:
             settings.chat_model, settings.embed_model,
         )  # fmt: skip
         if not found.chunks:
-            result.message = "The library is empty. Add a PDF: manual-assistant add FILE.pdf"
+            pending = self.db.execute(
+                "SELECT 1 FROM documents WHERE status IN ('queued', 'reading', 'embedding')"
+            ).fetchone()
+            result.message = (
+                INDEXING
+                if pending
+                else "The library is empty. Add a PDF: manual-assistant add FILE.pdf"
+            )
             return result
 
         reason = ""
@@ -469,7 +543,12 @@ class Library:
                 if chosen[key] is None and default in installed:
                     self._put(key, default)
                     chosen[key] = default
-        return Settings(chosen["chat_model"] or "", chosen["embed_model"] or "", *self._server())
+        return Settings(
+            chosen["chat_model"] or "",
+            chosen["embed_model"] or "",
+            *self._server(),
+            self._max_pages(),
+        )
 
     def set_settings(
         self,
@@ -478,10 +557,12 @@ class Library:
         embed_model: str | None = None,
         ollama_url: str | None = None,
         context_tokens: int | None = None,
+        max_pages: int | None = None,
     ) -> Settings:
         """None leaves a value as it is; "" unsets a model. Nothing is stored if one is bad.
 
-        A new embedding model has no vectors yet: call process() to build them.
+        A new embedding model has no vectors yet, and a new page limit applies to stored
+        documents when they are read again: call process() for both.
         """
         # urllib would also open file: and ftp: addresses.
         if ollama_url is not None and not ollama_url.startswith(("http://", "https://")):
@@ -496,11 +577,19 @@ class Library:
                 "The context size is a whole number of tokens, at least 1, for example: "
                 f"manual-assistant settings --context-tokens {CONTEXT_TOKENS}"
             )
+        if max_pages is not None and (
+            not isinstance(max_pages, int) or isinstance(max_pages, bool) or max_pages < 0
+        ):
+            raise LibraryError(
+                "The page limit is a whole number of pages, or 0 for no limit, for example: "
+                "manual-assistant settings --max-pages 0"
+            )
         changes = {
             "chat_model": chat_model,
             "embed_model": embed_model,
             "ollama_url": ollama_url,
             "context_tokens": context_tokens,
+            "max_pages": max_pages,
         }
         with self.db:
             for key, value in changes.items():
@@ -553,48 +642,175 @@ class Library:
     # Internals
 
     def _index(self, query: str, model: str) -> tuple[Index, str, str]:
-        """The index to search, its mode, and why it is keyword only."""
-        docs = self._searchable()
-        chunks = [c for doc in docs for c in doc.chunks]
-        if not chunks:
-            return Index([]), "keyword", ""
-        if not model:
-            return (
-                Index(chunks),
-                "keyword",
-                ("No embedding model is chosen, so search is by keyword only."),
+        """The index to search, its mode, and why it is keyword only.
+
+        Built only when what SQLite holds for it changes, then kept in memory. The keys are read
+        from SQLite on every search, so work another Library commits is seen at once.
+        """
+        version, key = index.CHUNKER_VERSION, _key(model)
+        self.db.execute("BEGIN")  # one snapshot: the indexer may commit a batch between reads
+        try:
+            rows = tuple(
+                self.db.execute(
+                    "SELECT d.name, d.sha, c.pages FROM documents d "
+                    "JOIN docs c ON c.sha = d.sha AND c.version = ? "
+                    "WHERE d.status = 'ready' ORDER BY d.name",
+                    (version,),
+                )
             )
-        done = self.cache.embedded(model)
-        missing = sum(doc.sha256 not in done for doc in docs if doc.chunks)
-        if missing:
-            return (
-                Index(chunks),
-                "keyword",
-                (
-                    f"{missing} of {len(docs)} documents have no vectors for {model} yet, "
-                    "so search is by keyword only."
-                ),
-            )
-        client = self._client()
+            if (version, rows) != self._keyword_key:
+                chunks, self._sizes = [], {}
+                for _name, sha, _pages in rows:
+                    (data,) = self.db.execute(
+                        "SELECT chunks FROM docs WHERE sha = ?", (sha,)
+                    ).fetchone()
+                    loaded = [Chunk(**c) for c in json.loads(data)]
+                    chunks += loaded
+                    self._sizes[sha] = len(loaded)
+                self._base, self._keyword_key = Index(chunks), (version, rows)
+                self._vectors_key = None
+            base = self._base
+            if not base.chunks:
+                return base, "keyword", ""
+            if not model:
+                return (
+                    base,
+                    "keyword",
+                    "No embedding model is chosen, so search is by keyword only.",
+                )
+            stored = {
+                sha: (count, low, high)
+                for sha, count, low, high in self.db.execute(
+                    "SELECT sha, sum(count), min(dim), max(dim) FROM chunk_vectors "
+                    "WHERE version = ? AND model = ? GROUP BY sha",
+                    (version, key),
+                )
+            }
+            embedded = [sha for _name, sha, _pages in rows if self._sizes[sha]]
+            missing = sum(stored.get(sha, (0,))[0] != self._sizes[sha] for sha in embedded)
+            if missing:
+                return (
+                    base,
+                    "keyword",
+                    (
+                        f"{missing} of {len(rows)} documents have no vectors for {model} yet, "
+                        "so search is by keyword only."
+                    ),
+                )
+            dims = {dim for sha in embedded for dim in stored[sha][1:]}
+            if len(dims) != 1:
+                return base, "keyword", _resized(model)
+            if (self._keyword_key, key) != self._vectors_key:
+                blobs = [
+                    blob
+                    for sha in embedded
+                    for (blob,) in self.db.execute(
+                        "SELECT data FROM chunk_vectors WHERE sha = ? AND version = ? "
+                        "AND model = ? ORDER BY start",
+                        (sha, version, key),
+                    )
+                ]
+                matrix = np.frombuffer(b"".join(blobs), dtype=np.float32)
+                if matrix.size != len(base.chunks) * min(dims):
+                    return base, "keyword", _resized(model)
+                self._matrix = matrix.reshape(len(base.chunks), min(dims))
+                self._vectors_key = (self._keyword_key, key)
+        finally:
+            self.db.commit()
+
         # Embedded here, once, so answer.ask() cannot meet an embedding error later.
         try:
-            query_vector = _unit(client.embed(model, [prefixes(model)[0] + query])[0])
+            query_vector = _unit(self._client().embed(model, [prefixes(model)[0] + query])[0])
         except AIError as exc:
             return (
-                Index(chunks),
+                base,
                 "keyword",
-                (f"The embedding request failed ({exc}), so search is by keyword only."),
+                f"The embedding request failed ({exc}), so search is by keyword only.",
             )
-        vectors = [v for doc in docs for v in self.cache.vectors(doc, model, client)]
-        return Index(chunks, vectors, lambda _q: query_vector), "hybrid", ""
+        if len(query_vector) != self._matrix.shape[1]:
+            return base, "keyword", _resized(model)
+        found = copy.copy(base)
+        found.vectors, found.embed_query = self._matrix, lambda _q: query_vector
+        return found, "hybrid", ""
 
-    def _searchable(self) -> list[Document]:
-        current = set(
-            self.db.execute(
-                "SELECT name, sha FROM documents WHERE status IN ('ready', 'embedding')"
-            ).fetchall()
+    def _embed(
+        self,
+        name: str,
+        sha: str,
+        model: str,
+        progress: Progress | None,
+        stop: Callable[[], bool] | None,
+    ) -> bool:
+        """Embed and save the batches a document still lacks; False if stopped before one."""
+        version, key = index.CHUNKER_VERSION, _key(model)
+        row = self.db.execute(
+            "SELECT chunks FROM docs WHERE sha = ? AND version = ?", (sha, version)
+        ).fetchone()
+        chunks = json.loads(row[0]) if row else []
+        # Batches are saved in order, so the saved ones are the first `done` chunks.
+        (done,) = self.db.execute(
+            "SELECT coalesce(sum(count), 0) FROM chunk_vectors "
+            "WHERE sha = ? AND version = ? AND model = ?",
+            (sha, version, key),
+        ).fetchone()
+        prefix = prefixes(model)[1]
+        client = self._client()
+        for start in range(done, len(chunks), EMBED_BATCH):
+            if (stop and stop()) or self._get("embed_model") != model:
+                return False
+            # The text Cache.vectors embeds, so vectors stored before batches agree with these.
+            batch = chunks[start : start + EMBED_BATCH]
+            texts = [f"{prefix}{c['path']}\n{c['text']}" for c in batch]
+            vectors = client.embed(model, texts)
+            if len(vectors) != len(texts) or len({len(v) for v in vectors}) != 1 or not vectors[0]:
+                raise AIError(
+                    f"Ollama returned {len(vectors)} vectors for {len(texts)} texts, "
+                    "or vectors of different sizes"
+                )
+            flat = array("f")
+            for vector in vectors:
+                flat.extend(_unit(vector))
+            with self.db:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO chunk_vectors VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (sha, version, key, start, len(texts), len(vectors[0]), flat.tobytes()),
+                )
+            if progress:
+                progress(name, "embedding", start + len(texts), len(chunks))
+        return True
+
+    def _finish(self, name: str | None = None, sha: str | None = None) -> None:
+        """A document still being indexed joins search: the one named, or all of them."""
+        with self.db:
+            if name:
+                # Only if still "embedding": another Library may have queued it again meanwhile.
+                self.db.execute(
+                    "UPDATE documents SET status = 'ready' "
+                    "WHERE name = ? AND sha = ? AND status = 'embedding'",
+                    (name, sha),
+                )
+            else:
+                self.db.execute("UPDATE documents SET status = 'ready' WHERE status = 'embedding'")
+
+    def _save(self, doc: Document, sha: str) -> None:
+        """Store a document's chunks, inside the caller's transaction. Vectors made from its
+        earlier chunks go with them."""
+        self._drop(sha)
+        self.db.execute(
+            "INSERT INTO docs VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                sha,
+                index.CHUNKER_VERSION,
+                doc.name,
+                doc.pages,
+                json.dumps(doc.warnings),
+                json.dumps([asdict(c) for c in doc.chunks]),
+            ),
         )
-        return [d for d in self.cache.documents() if (d.name, d.sha256) in current]
+
+    def _drop(self, sha: str) -> None:
+        self.db.execute("DELETE FROM docs WHERE sha = ?", (sha,))
+        self.db.execute("DELETE FROM chunk_vectors WHERE sha = ?", (sha,))
 
     def _info(self, name: str) -> DocInfo:
         return next(d for d in self.documents() if d.name == name)
@@ -608,13 +824,35 @@ class Library:
     def _pdf(self, sha: str) -> Path:
         return self.data / "pdfs" / f"{sha}.pdf"
 
-    def _stored(self, sha: str) -> bytes | None:
-        """The stored PDF, or None if it is missing or no longer matches its hash."""
+    def _intact(self, sha: str) -> bool:
+        """Whether the stored PDF is there and still matches its hash."""
         try:
-            data = self._pdf(sha).read_bytes()
+            with self._pdf(sha).open("rb") as file:
+                return hashlib.file_digest(file, "sha256").hexdigest() == sha
         except OSError:
-            return None
-        return data if hashlib.sha256(data).hexdigest() == sha else None
+            return False
+
+    def _copy(self, source: bytes | Path) -> tuple[str, Path]:
+        """Copy a PDF into pdfs/ under a temporary name, hashing it on the way: one read, and
+        the hash is of exactly what was stored. The caller places or deletes the copy."""
+        fd, name = tempfile.mkstemp(suffix=".tmp", dir=self.data / "pdfs")
+        temp, digest = Path(name), hashlib.sha256()
+        try:
+            with (
+                os.fdopen(fd, "wb") as out,
+                io.BytesIO(source) if isinstance(source, bytes) else open(source, "rb") as src,
+            ):
+                while block := src.read(1 << 20):
+                    digest.update(block)
+                    out.write(block)
+        except BaseException:
+            temp.unlink(missing_ok=True)
+            raise
+        return digest.hexdigest(), temp
+
+    def _place(self, temp: Path, sha: str) -> None:
+        if not self._intact(sha):
+            os.replace(temp, self._pdf(sha))  # never a half-written PDF under its final name
 
     def _get(self, key: str) -> str | None:
         row = self.db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
@@ -623,6 +861,9 @@ class Library:
     def _put(self, key: str, value: str) -> None:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, value))
+
+    def _max_pages(self) -> int:
+        return int(self._get("max_pages") or 0)
 
     def _server(self) -> tuple[str, int]:
         return self._get("ollama_url") or OLLAMA_URL, int(
@@ -648,6 +889,19 @@ class _Staged:
         reply = self.client.chat(*args, **kwargs)
         self.stage("checking")
         return reply
+
+
+def _key(model: str) -> str:
+    """How vectors are stored: a changed document prefix must not reuse old vectors."""
+    return f"{model}|{prefixes(model)[1]}"
+
+
+def _resized(model: str) -> str:
+    return (
+        f"The vectors for {model} differ in size (was the model pulled again?), so search is by "
+        "keyword only. Choose another embedding model (manual-assistant settings --embed-model "
+        "NAME), or remove the documents and add them again."
+    )
 
 
 def _stage(progress: Progress | None, name: str, stage: str) -> Callable[[int, int], None] | None:
