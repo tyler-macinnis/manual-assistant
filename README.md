@@ -260,6 +260,10 @@ and fails on unformatted code or lint findings (rules in
 documents and fails if keyword-only recall@5 drops below its first measured
 value. If st.com cannot be reached, that job is skipped, not failed.
 
+`tests/test_web_browser.py` opens the source viewer in a real Chromium. It needs a one-time
+`python -m playwright install chromium` and is skipped, with that command as the reason, when
+Chromium is missing. CI installs it and sets `REQUIRE_BROWSER=1`, so there it fails instead.
+
 ## How this would map to a real deployment
 
 - **Documents**: the company's own manuals and bulletins, pulled from its
@@ -289,8 +293,10 @@ value. If st.com cannot be reached, that job is skipped, not failed.
   it is about 3.3x slower than before.
 - **The source viewer shows one page**, with no paging or zoom; the browser's viewer has the
   whole document. A highlight can miss when table cells are printed in another order or a line
-  is split differently. Images in JPX or JBIG2 and fonts that are not embedded (for example
-  CJK) may not be drawn, though the text and the highlight still work.
+  is split differently. Images in JPX, JBIG2 or CCITT fax encoding and fonts that are not
+  embedded (for example CJK) may not be drawn, though the text and the highlight still work.
+  CCITT fax is how most black-and-white scans are stored, so an OCR'd scan, which the app does
+  read, can show as a nearly blank page with its highlight; use "Open in the browser's viewer".
 - **The eval set is small** and was written by the same author as the prompt,
   with an AI agent's help.
   [evals/my_questions.json](evals/my_questions.json) has 10 empty entries for
@@ -323,4 +329,6 @@ showed retrieval was the bottleneck.
 ## License
 
 [MIT](LICENSE). The ST documents are not covered by it and are not distributed
-here.
+here. The vendored htmx (0BSD) and PDF.js (Apache-2.0, licence in
+`manual_assistant/web/static/pdf.js-LICENSE`) keep their own licences; their versions and
+hashes are in `manual_assistant/web/static/vendor.json`.
