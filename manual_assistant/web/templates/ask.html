@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field with context %}
+{% block content %}
+<h1>Ask</h1>
+{% if setup %}{% include "_setup.html" %}{% endif %}
+{% if empty %}
+<p class="notice">The library is empty. Add a PDF on the <a href="/library">Library</a> page, then ask.</p>
+{% endif %}
+<form method="post" action="/ask">
+  {{ csrf_field() }}
+  <label for="question">Question</label>
+  <div class="row">
+    <input id="question" name="question" type="text" autocomplete="off" autofocus required>
+    <button type="submit">Ask</button>
+  </div>
+</form>
+{% if job_id %}
+{# Static, so screen readers announce what the polled child inside it turns into. #}
+<div role="status" aria-live="polite">{% include "_stages.html" %}</div>
+{% endif %}
+{% endblock %}
