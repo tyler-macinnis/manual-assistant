@@ -17,6 +17,18 @@ manual-assistant --data $env:TEMP\ma-check serve
 3. Pass: the PDF appears under "Indexing" and then in the documents table. Fail: the browser
    tab shows the PDF itself instead of the app.
 
+## A citation in the source viewer (Edge)
+
+Needs a document in the library and a chat model chosen in **Settings**.
+
+1. Ask a question the document answers, then click its citation.
+2. Pass: the viewer shows the cited page, the page number is right, and the highlight sits on
+   the cited lines. Fail: another page, or the highlight is on other text.
+3. Click **Open in the browser's viewer**. Pass: the whole PDF opens in Edge's own viewer.
+
+If the page stays blank, AdGuard may be rewriting the page's security policy. Exclude
+127.0.0.1 from filtering in AdGuard and reload.
+
 ## A long document: RM0090
 
 Needs Ollama running with an embedding model chosen in **Settings**, and a second, short PDF

@@ -67,8 +67,11 @@ and their pages.
 
 Add PDFs on the **Library** page by dropping them on the upload area or choosing them. It
 shows each document's progress, pages, chunks and warnings, and the files it refused and
-why. Then ask on the **Ask** page. Each citation opens the PDF at the cited page in a new
-tab, and **History** keeps every answer.
+why. Then ask on the **Ask** page. Each citation opens the source viewer at the cited page
+with the cited lines highlighted. If only some of the lines match, it says "Part of the
+passage is highlighted"; if none match, the page opens without a highlight and says so.
+**Open in the browser's viewer** opens the whole PDF in the browser's own viewer. **History**
+keeps every answer.
 
 For the ST demo, download the two pinned documents and add them:
 
@@ -180,6 +183,7 @@ answer.
   a model that is not named here.
 - The command line keeps a per-user library that starts empty, and stores the PDFs and the
   history of questions in it.
+- The source viewer (PDF.js 6.5.438, vendored and served by the app) shows a citation's page.
 - The Streamlit page is replaced by a local web app (`manual-assistant serve`) on the same
   library.
 - Long documents are read in full. DS8626 and ES0182 are under 300 pages, so their chunks are
@@ -283,6 +287,10 @@ value. If st.com cannot be reached, that job is skipped, not failed.
   clock) DS8626 reads in 14.6 ms per page with tables against 8.4 ms before (1.7x), and SLAU445
   (676 pages) in 10.5 against 6.6 ms (1.6x). With one worker process, as on a two-core laptop,
   it is about 3.3x slower than before.
+- **The source viewer shows one page**, with no paging or zoom; the browser's viewer has the
+  whole document. A highlight can miss when table cells are printed in another order or a line
+  is split differently. Images in JPX or JBIG2 and fonts that are not embedded (for example
+  CJK) may not be drawn, though the text and the highlight still work.
 - **The eval set is small** and was written by the same author as the prompt,
   with an AI agent's help.
   [evals/my_questions.json](evals/my_questions.json) has 10 empty entries for
