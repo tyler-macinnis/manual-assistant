@@ -48,7 +48,7 @@ Needs Python 3.12+ and [Ollama](https://ollama.com/download).
 ```powershell
 python -m venv .venv
 .venv\Scripts\activate
-pip install -e ".[dev]"     # or "." without the test tools
+pip install -e ".[dev]"     # or "." without the test tools; pdfplumber comes with the app
 ollama pull qwen2.5:7b
 ollama pull qwen3-embedding:0.6b
 manual-assistant serve
@@ -188,6 +188,10 @@ answer.
 - Indexing runs in the background, saves vectors batch by batch and resumes after a restart.
   A document joins search when it is read and embedded, and a replaced document is hidden
   until its new revision is embedded.
+- Tables are read as described under Limitations. The chunks of DS8626 and ES0182 changed, so
+  the published retrieval and answer numbers were measured on the older chunks and were not
+  re-measured. Keyword recall@5 is now 32/37 (was 31/37). An existing library re-reads and
+  re-embeds every document once, in the background, each hidden from search until done.
 - The prompt, chunking and ranking have not been re-measured since, and the evals are not
   re-run when they change. Use `evals/run_evals.py` to compare models yourself.
 
@@ -270,9 +274,15 @@ value. If st.com cannot be reached, that job is skipped, not failed.
 ## Limitations
 
 - **Scanned PDFs are refused.** There is no OCR.
-- **Diagrams and wide tables are read badly.** pypdf returns loose labels and
-  rows of numbers without column headers, so pin and timing tables are where
-  wrong answers are most likely.
+- **Tables are read only in part.** Ruled tables that have a "Table N." caption are read with
+  pdfplumber, one row per line with cells separated by `|`, and the caption and header are
+  repeated on every chunk of a long table. Tables without a caption or without ruling lines,
+  merged data cells and diagrams are still read as loose text, so those are where wrong answers
+  are most likely. Rotated header words can come out in the wrong order. Reading uses up to 4
+  worker processes. On the development laptop (32 logical CPUs, 2026-12-18, best of 3, wall
+  clock) DS8626 reads in 11.7 ms per page with tables against 8.3 ms before (1.4x), and SLAU445
+  (676 pages) in 10.1 against 6.6 ms (1.5x). With one worker process it is about 3x slower than
+  before.
 - **The eval set is small** and was written by the same author as the prompt,
   with an AI agent's help.
   [evals/my_questions.json](evals/my_questions.json) has 10 empty entries for
