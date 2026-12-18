@@ -26,7 +26,7 @@ CHUNK_CHARS = 1500  # target size when a section has to be split
 WHOLE_CHARS = 2400  # a section (often a table) up to this size stays in one chunk
 OVERLAP_LINES = 2
 MIN_HEADINGS = 3  # fewer heading-like lines than this is not a structure
-CHUNKER_VERSION = 3  # bump when chunking changes, so cached chunks are rebuilt
+CHUNKER_VERSION = 4  # bump when chunking changes, so cached chunks are rebuilt
 TABLE_WORKERS = min(4, os.cpu_count() or 1)  # processes that find tables; 0 = this process
 POOL_PAGES = 16  # a shorter document is read in this process: starting workers costs more
 
