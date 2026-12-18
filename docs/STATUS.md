@@ -1782,19 +1782,271 @@ Limitations and "What has changed since the snapshot" updated.
 
 ## Stage 5: check the source
 
-Branch `stage-5-viewer` (local, branched from `stage-4-tables`, not pushed). Status: paused
-before planning.
+Branch `stage-5-viewer`. Status: in progress (resumed after the pause).
 
-Paused on 2026-12-18 at Tyler's request, relayed from a side chat: "Be careful not to go over
-the usage limits and be interrupted. Maybe pause after Stage 4 is done, then we'll resume after
-the reset after 6:20." A Stage 5 planning workflow had just started; it was stopped before it
-finished and nothing from it is kept.
+### Plan
 
-Ready for Stage 5: Playwright 1.66.1 is installed in `.venv` and its Chromium headless shell is
-in `%LOCALAPPDATA%\ms-playwright`.
+One planner, who prototyped the viewer against the real app in Playwright's Chromium, then a fresh reviewer.
 
-To resume: read this file and the Stage 5 spec, then plan Stage 5 (one planner and a fresh
-check), as for the other stages.
+### Stage 5 plan: check the source (PDF.js viewer with the cited passage highlighted)
+
+Branch `stage-5-viewer`. Read: PLAN.md (stop rules, defaults, Stage 5 spec), STATUS.md (Stage 2 security and amendments 13, 23, 24; Stage 4 note 15), CLAUDE.md, `web/*`, `answer.excerpt`, `library.history`, `tests/web.py`, `tests/test_web_hostile.py`, `tests/test_web_core.py`, `tests/test_web_security.py`, and the CI file.
+
+#### 0. What I checked by running it
+
+I built a prototype under `%TEMP%\...\scratchpad\s5\` (nothing was committed). It ran the **real app** (`create_app`, `Guard`, `/pdf`, a FakeClient, a temporary data folder) with the prototype viewer mounted beside it. Playwright's Chromium headless shell 161.0.8219.4 loaded it.
+
+**pdfjs-dist 6.5.438 is the latest on npm. Licence Apache-2.0.**
+- Tarball: `https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz`.
+- Integrity: `sha512-vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA==`. I downloaded the tarball and the sha512 matched.
+- SHA-256 of the two files we ship:
+  - `build/pdf.min.mjs` (474,284 B): `3a88402882cfa3e7e72c2c9b5149f52f0f88baf1c5b62aa11a41abdbc2072440`
+  - `build/pdf.worker.min.mjs` (1,271,915 B): `1e64c8240e54735ec5913b37acd5134747799cb8c6bb3777c70adbc01232d2aa`
+- The tarball has a `LICENSE` file and no NOTICE file.
+
+**Which build:** the modern `build/` ES-module pair works in current Chromium. The legacy build is also `.mjs` only, so it gains nothing.
+
+**Eval:**
+- 6.x has **no `isEvalSupported` option**. It appears 0 times in the builds, and so does `eval(`. The one `new Function` hit is `new FunctionBasedShading`.
+- So eval is off by construction, and the CSP has no `'unsafe-eval'` anyway. Passing the old option would do nothing, so we leave it out.
+- `enableScripting` exists only in the annotation layer, which we do not use.
+- Not shipped: `pdf.sandbox*`, `quickjs-eval.wasm`, `pdf.renderer*` (a new optional OffscreenCanvas renderer worker, off unless `GlobalWorkerOptions.rendererSrc` is set), `wasm/`, `standard_fonts/`, `cmaps/`, `iccs/`.
+
+**Results under each policy:**
+
+| Policy | Prose PDF (non-embedded Helvetica) | Ruled table (Courier) | Passage missing | DS8626 p. 64 (real ST table, rotated page, embedded fonts) | CSP violations |
+|---|---|---|---|---|---|
+| App CSP (`default-src 'self'…`) | highlighted (2 items) | highlighted (8 items, row `1 \| VDD \| Supply`) | message, no highlight | highlighted (27 items, rows PA0–PA2) | 0 |
+| Viewer CSP below, worker served with the app CSP | same | same | same | same | 0 |
+| Viewer CSP below, worker served with `default-src 'none'` | same | — | — | same | 0 |
+
+More findings from the same runs:
+- **No `blob:`, `data:`, `font-src` or `img-src` is needed.**
+  - The worker is same-origin, so PDF.js does not build a blob wrapper.
+  - Embedded fonts load through `new FontFace(name, ArrayBuffer)`, which `default-src 'none'` does not block.
+  - Images are drawn to the canvas.
+  - The text layer's CSSOM writes (`style.setProperty`, `style.cssText`) work under `style-src 'self'`.
+- With `useWasm: false`, nothing tries to compile wasm. That matters because our CSP has no `'wasm-unsafe-eval'`.
+- **Escape probes, run from inside the viewer page** under the viewer CSP:
+  - `fetch('/')` was blocked by connect-src.
+  - A `POST /library/remove` was blocked.
+  - `window.open('/')` returned null (sandbox, no allow-popups).
+  - A form submit was blocked (sandbox, no allow-forms).
+- **Chromium applies the worker script's own response CSP to the worker.**
+  - A worker served with the app CSP could `fetch('/')` (status 200).
+  - The same worker served with `default-src 'none'` was blocked.
+  - The PDF.js worker renders fine under `default-src 'none'`.
+- The sandboxed page logs one console **warning**, not a violation: "An iframe which has both allow-scripts and allow-same-origin … can escape its sandboxing". It is harmless here because the page is top-level and the sandbox comes from a header. The test ignores warnings.
+- **Rotated pages need three CSS rules** (`[data-main-rotation="90|180|270"]`, adapted from `web/pdf_viewer.css`). Without them the DS8626 highlights landed off the page. With them they sit exactly on rows PA0–PA2 (screenshot checked).
+- **The plain link works under the sandbox.** In full Chromium, a same-tab link to `/pdf?name=…#page=64` navigates and opens the PDF. The headless shell turns a PDF navigation into a download, which the sandbox blocks, so the browser test checks the link's `href` and does not follow it.
+- **`.mjs` is served as `text/plain` on this machine** (`mimetypes.guess_type('a.mjs')` on Python 3.15/Windows). Combined with nosniff, the module would be refused. `core.py` needs `mimetypes.add_type("text/javascript", ".mjs")`, like `.js`.
+- **AdGuard on this machine rewrites the CSP in Edge and in full Chrome.**
+  - In installed Edge 159, the CSP the browser actually saw had `local.adguard.org`, `'self'` added to connect-src, and `'unsafe-inline'` added to style-src. AdGuard also injects a script, whose eval our CSP blocks (it shows as a violation).
+  - The Playwright headless shell is not filtered: its header arrives exactly as sent.
+  - This weakens every page of the app in Edge, not only the viewer. It is not something to fix in code; it goes under "Needs Tyler" (below).
+- Playwright 1.66.1 requires only `greenlet` (MIT). `pyee` is no longer a dependency.
+
+#### 1. Design
+
+**Route:** `GET /source/{answer_id}/{n}` in a new `web/viewer_page.py`.
+- Both values are int path parameters. A bad one gets FastAPI validation, so the existing fixed 400.
+- The handler calls `lib.answer(answer_id)` under `locked(request)`. That is a new one-row lookup.
+- It takes `c = answer.citations[n]` and `passage = excerpt(c, answer.answer)`, the same lines the answer already shows.
+- `lib.pdf_path(c.doc)` checks the document still exists.
+- 404 plain text in three cases:
+  - "That answer is no longer in History."
+  - "That source is not in this answer."
+  - "That document is not in the library. Add it again on the Library page."
+- No document text and no model text goes into the URL. The server recomputes the passage.
+
+**`_answer.html`:** each citation becomes two links.
+- The citation text links to `/source/{{ a.id }}/{{ loop.index0 }}` (`target="_blank" rel="noopener"`, with the visually hidden "(opens in a new tab)").
+- Beside it, the Stage 2 link stays as **"Open in the browser's viewer"** (`/pdf?name=…#page=N`, new tab).
+- `rel="noopener"` also means the viewer tab gets no handle on the Ask page.
+- Every answer that has citations is saved, so `a.id` is always set.
+
+**`viewer.html`** extends `base.html`. `base.html` gets two blocks: `{% block scripts %}` around the htmx tag and `{% block body_attrs %}` around `hx-headers`. The viewer overrides them with `<script type="module" src="/static/viewer.js"></script>` and no attributes. So **the viewer page loads no htmx and carries no CSRF token.** The nav links stay. Content:
+```html
+<div id="viewer" hx-disable data-first="{{ c.page_start }}" data-last="{{ c.page_end }}">
+  <h1>{{ c.citation }}</h1>
+  <pre class="excerpt" id="passage">{{ passage }}</pre>
+  <p id="status" role="status">Loading page {{ c.page_start }}.</p>
+  <p><a id="plain" href="/pdf?name={{ c.doc|urlencode }}#page={{ c.page_start }}">Open in the browser's viewer</a></p>
+  <section id="page" aria-label="The cited page"></section>
+</div>
+```
+- The only data attributes are two ints.
+- The JS reads the passage from `#passage.textContent` and the PDF URL from `#plain.href`, so there is no data channel beyond what is shown.
+- The plain link is same-tab here, because the sandbox blocks popups. Back returns to the viewer.
+
+**`static/viewer.js`** (our own ES module, about 70 lines; DOM writes only through `textContent`, `classList` and CSSOM):
+- `export norm(s)` = `s.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, "")`. This is ingest's `_norm` plus NFKC, so ligatures match.
+- `export findPassage(items, lines)`:
+  - It concatenates `norm(item)` over the page's text items, remembering which item owns each character.
+  - For each excerpt line whose `norm` has at least 4 characters (Stage 4's threshold), it finds the line after the previous match first, then anywhere on the page.
+  - It returns the indexes of the items covering each match.
+  - Table rows work because `"1 | VDD | Supply"` normalises to `1vddsupply`, which is the concatenation of the cells' items. The separators and whitespace vanish on both sides.
+- `main()`:
+  - `getDocument({url, useWasm: false})` with `GlobalWorkerOptions.workerSrc = "/static/pdf.worker.min.mjs"`.
+  - For each page p in `first..last` it runs `getTextContent()` and takes the first page with any match. Otherwise it uses `first`.
+  - It renders that page to a canvas fitted to the width, using devicePixelRatio, and sets `--total-scale-factor` on the box.
+  - It builds a `TextLayer` from the same text content. `textDivs[i]` matches `items[i]` (checked in the 6.5 source), and it adds `passage` to the matched spans.
+  - It scrolls the first match to the centre.
+  - The status text is one of:
+    - "The passage is highlighted on page N."
+    - "The cited lines were not found in the text of page N, so nothing is highlighted. They are shown above."
+    - "This page could not be shown. Use the browser's viewer." (from `catch`)
+  - At the end it sets `data-done` on the root, which the browser test waits on.
+- It only renders the page that is found. There is no previous/next; the plain link is the whole document.
+
+**`app.css`** gets a viewer section, about 25 lines:
+- The minimal `.textLayer` and span rules from `pdf_viewer.css` (Apache-2.0, credited in a comment).
+- `--scale-round-x/y: 1px` and the three rotation rules.
+- `#page canvas { background: white }`.
+- `.textLayer .passage { background: rgb(255 200 0 / .4); mix-blend-mode: multiply; outline: 2px solid var(--focus) }`, so the page text stays readable. In forced colours the outline still shows.
+- The page stays white on the dark theme.
+
+**Keyboard and labels:** all controls are native links. The status is `role="status"`, so the result is announced. The page region has a label. The text layer is real, selectable text. No tabindex.
+
+#### 2. Security
+
+| Item | How |
+|---|---|
+| Viewer page CSP (set by the route; Guard's `setdefault` leaves it) | `core.VIEWER_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src http://{host}/pdf; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin"`. `host` is the request's Host, already limited by Guard to `127.0.0.1`/`localhost` plus digits. The path source `/pdf` matches `/pdf?name=…` (the query is ignored), so the page can fetch only the PDF. No `'unsafe-inline'`, no `'unsafe-eval'`, no `blob:`/`data:`, no `wasm-unsafe-eval`. All verified above. |
+| Worker CSP | `core.WORKER_CSP = "default-src 'none'"`. Guard sets it only for `scope["path"] == "/static/pdf.worker.min.mjs"` (one line before the existing setdefault loop). The worker parses the untrusted bytes; with this it can fetch nothing. Every other static file keeps `CSP`. |
+| Cannot call state-changing routes | Every POST still needs Origin plus the token; Guard is otherwise unchanged. On top of that, the viewer has no token. Its connect-src allows only `/pdf`, so it cannot `fetch('/')` to read a token, and it cannot POST. form-action is `'none'` and the sandbox drops allow-forms and allow-popups, so no form and no `window.open` of a same-origin page it could script. The opener is cut by `rel="noopener"`. The worker can fetch nothing. All probed. |
+| Why not an opaque-origin sandbox (no `allow-same-origin`) | Module scripts and the worker would then be cross-origin loads needing `Access-Control-Allow-Origin`. On `/pdf` that would let any website read the user's PDFs. Rejected. |
+| PDF scripting and eval | We use the display API only: no annotation layer, no scripting manager, `enableXfa` left at its default (false). No sandbox or quickjs file is shipped. The 6.5.438 builds contain no eval path, and the CSP refuses eval in both page and worker. A test greps the vendored files for `new Function(` and `eval(` and checks that no `pdf.sandbox*` file is present. |
+| Our JS | Only `static/viewer.js`, no inline script. A lint test forbids `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`, `setAttribute("style"` and remote URLs in it. |
+| Untrusted text | The passage, citation and title are autoescaped inside `hx-disable`, even though htmx is not loaded on this page, so the rule stays uniform. PDF.js puts PDF text into spans with `textContent`. Data attributes hold only ints. |
+| MIME | `.mjs` is mapped to `text/javascript`. `.gitattributes` gets `*.min.mjs -text` so the hashes hold on Windows. |
+| Outbound | None new. PDF.js fetches only `/pdf` and the same-origin worker; no CDN. |
+
+#### 3. Interface changes
+
+```python
+### library.py
+def answer(self, answer_id: int) -> Answer | None   # one row; history() and answer() share a row->Answer helper
+### web/core.py
+VIEWER_CSP: str   # with "{host}"
+WORKER_CSP = "default-src 'none'"
+WORKER = "/static/pdf.worker.min.mjs"
+mimetypes.add_type("text/javascript", ".mjs")
+### web/viewer_page.py (new)
+router: GET /source/{answer_id}/{n}
+### web/__init__.py: include viewer_page.router
+### templates/base.html: {% block scripts %}, {% block body_attrs %} (defaults unchanged)
+```
+
+Vendored files sit flat in `static/`, so the existing `static/*` package-data covers them: `pdf.min.mjs`, `pdf.worker.min.mjs`, `pdf.js-LICENSE`. `vendor.json` gets two entries, each with name `pdfjs-dist`, version, file, url, `path_in_archive`, `archive_integrity` and sha256 as above, and licence `Apache-2.0`. `pyproject.toml` dev extra adds `"playwright>=1.66"`, with a comment that it runs the browser test.
+
+#### 4. Build units (disjoint files, in order)
+
+1. **U1: vendor and service.**
+   - Files: the two `.mjs` files and the licence, fetched from the tarball after the sha512 check; `vendor.json`; `.gitattributes`; `pyproject.toml`; `library.py` (`answer()`).
+   - Tests in `tests/test_library.py`: `answer(id)` returns the saved answer with full Chunks; an unknown id gives None; it still works after `clear_history`.
+2. **U2: viewer (server and client).**
+   - Files: `web/core.py`, `web/__init__.py`, `web/viewer_page.py`, `templates/viewer.html`, `templates/base.html`, `templates/_answer.html`, `static/viewer.js`, `static/app.css`.
+   - New `tests/test_web_viewer.py` (TestClient):
+     - 200 with the CSP equal to `VIEWER_CSP.format(host="127.0.0.1:8765")`;
+     - the `#passage` text equals `excerpt(c, answer)`;
+     - the data ints, the plain link href, `<script type="module" src="/static/viewer.js">`;
+     - no htmx and no CSRF token in the body;
+     - each of the three 404s;
+     - a non-int gives 400;
+     - the worker gets `WORKER_CSP` and `pdf.min.mjs` gets `CSP`;
+     - `.mjs` is served as `text/javascript`.
+   - `tests/test_web_core.py`:
+     - the vendor test loops over all entries;
+     - the no-eval and no-sandbox greps;
+     - the template script lint allows exactly the htmx tag and the viewer module tag;
+     - `viewer.js` added to `SOURCES`, plus the JS lint;
+     - `test_base_page_shell` keeps passing unchanged.
+   - `tests/test_web_ask.py`: lines 113, 216 and 291 now expect the `/source/…` link and the `/pdf` link labelled "Open in the browser's viewer".
+3. **U3: browser, hostile test, CI.**
+   - `tests/web.py`: `live(app)` starts uvicorn on a port-0 `127.0.0.1` socket in a thread and yields the base URL. The thread ends through `should_exit`.
+   - New `tests/test_web_browser.py`:
+     - `pytest.importorskip("playwright.sync_api")`.
+     - A module fixture launches Chromium. If Chromium is missing it skips with "Chromium for Playwright is not installed: python -m playwright install chromium", unless `REQUIRE_BROWSER=1`, which turns the skip into a failure.
+     - **E2E, parametrised prose/table:**
+       - `make_pdf` with two pages; the cited passage is on page 2 (the table case uses `ruled_table`).
+       - FakeClient replies citing that chunk.
+       - The test asks on `/`, waits for the answer, clicks the citation (`expect_page`), and waits for `#viewer[data-done]`.
+       - It asserts that `.textLayer .passage` is not empty and holds the expected words, that the status names page 2, and that the plain link's href is `/pdf?name=…#page=2`.
+       - It asserts no CSP violation: no `securitypolicyviolation` events (collected by an init script), no console message containing "Content Security Policy", and no pageerror. Warnings are ignored.
+     - **Matcher unit tests**, through `page.evaluate(import('/static/viewer.js'))` on the viewer page (`wait_for_function` uses eval and is refused by the CSP; `evaluate` and `wait_for_selector` are not). Cases:
+       - a line split across items;
+       - a table row against cell items;
+       - an NFKC ligature;
+       - lines shorter than 4 characters skipped;
+       - a repeated value matches the row after the previous match;
+       - a passage that is not there gives `[]`.
+   - `tests/test_web_hostile.py`:
+     - `PAGES` gets `"/source/{answer}/0"`, filled from `job.answer.id`, and `ESCAPED_ON` gets it too.
+     - The CSP check expects `VIEWER_CSP` (formatted) for that path and `core.CSP` otherwise.
+     - The allowed script tags are per path.
+     - That page must not contain the token.
+     - The hostile title, CAUTION and name must reach it.
+   - `.github/workflows/ci.yml`, tests job:
+     - a `python -m playwright install --with-deps --only-shell chromium` step;
+     - `env: REQUIRE_BROWSER: "1"` on pytest;
+     - no new actions, so the pinned SHAs stay.
+4. **U4: docs.**
+   - README:
+     - reading citations: the viewer, the highlight, the "not found" message, "Open in the browser's viewer";
+     - limits: one page shown; highlight misses on a replaced document, a scan, or table cells printed in another order; JPX/JBIG2 images and non-embedded CJK fonts are not drawn, though the text layer still works;
+     - "what has changed since the snapshot".
+   - CLAUDE.md:
+     - Architecture: `viewer_page.py`, `viewer.js`. "There is no JavaScript of our own" becomes "one module, `viewer.js`".
+     - Rules: the viewer CSP and sandbox, the worker CSP, PDF.js pinned in `vendor.json` and served by the app, the viewer is in the hostile test, `.mjs` MIME.
+     - Dependencies: Playwright is dev-only.
+   - `docs/MANUAL-CHECKS.md`: open a citation in Edge and check the highlight by eye.
+
+The conductor writes STATUS, including the Stage 6 SECURITY notes:
+- the viewer CSP and sandbox;
+- the worker CSP;
+- PDF.js parses untrusted PDFs in a worker that can fetch nothing;
+- how to upgrade PDF.js: re-check the integrity, the greps and the browser test;
+- local filtering proxies can rewrite the CSP.
+
+**Real run (conductor):**
+- `serve --data <temp>` and add a copy of DS8626.
+- Ask the PA2 question with qwen2.5:7b if Ollama answers; otherwise use FakeClient through a script.
+- Click the citation in the Playwright headless shell, screenshot it, and confirm the rows are highlighted on p. 64.
+
+#### 5. Risks and decisions
+
+- **D1: PDF.js 6.5.438, modern build, two files (1.75 MB).** Recommended. No wasm, standard fonts, cmaps or ICC profiles: PDF.js falls back to system fonts, and the cost is listed in the README.
+- **D2: sandbox plus path-limited connect-src on the viewer, and `default-src 'none'` on the worker.** Recommended. The cost is about 3 lines and one known console warning. An opaque sandbox was rejected (it needs ACAO on `/pdf`).
+- **D3: the passage is located server-side by id, matched client-side by text.** Line-level matching with a minimum of 4 characters. Risk: a short generic line (like "Notes") can match the wrong spot. The "after the previous match" rule limits this; accept it.
+- **D4: one page, no previous/next.** The plain link covers the whole document. Skipped: zoom, find, paging.
+- **R1: Playwright adds about 40 MB to `.[dev]`**, and CI adds a headless-shell download. If the install fails twice in CI, use PLAN's default: skip with the reason, and put "check the highlight by eye" under "Needs Tyler".
+- **R2: AdGuard on this machine rewrites the app's CSP and injects scripts in Edge and Chrome.** It loosens connect-src and style-src on every page. Recorded for Tyler; no code change. Excluding `127.0.0.1` from AdGuard filtering is his choice.
+- **R3: chunks spanning pages are covered (`first..last`).** Stage 4's repeated table caption and header can sit on an earlier page and then match only partly; that is still highlighted.
+- **R4: page loads.** `Cache-Control: no-store` on `/pdf` means each view fetches again; PDF.js used range requests on the 2 MB DS8626 (several `/pdf` requests seen). Acceptable locally.
+
+Not checked: how a real Edge without AdGuard behaves, an actual CI run (`--only-shell` exists in 1.66.1 here), and JPX or scanned PDFs in the viewer. A known gap: PDFs that use JPX/JBIG2 images or non-embedded CJK fonts will show blank areas or no text in the viewer.
+
+#### Amendments after the plan check
+
+A fresh reviewer checked the plan. These override it:
+
+1. **Page choice**: `findPassage` runs on every page in `first..last`; the page with the most matched normalised characters wins, ties to the earliest. A table piece's repeated caption and header keep their original page, so the first page with any match can be the wrong one. Matcher test: page 1 has caption and header items, page 2 has header and rows, the excerpt is header plus rows, and page 2 wins.
+2. **Partial matches are said plainly**: count eligible and matched lines; when not all matched, the status says "Part of the passage is highlighted on page N."
+3. **Guard the item-to-span mapping**: if `textLayer.textDivs.length !== items.length`, take the not-found path. The PDF.js upgrade steps (STATUS, Stage 6 SECURITY.md) include this check.
+4. **Route bounds**: `answer_id` and `n` are `Path(ge=0, le=2**63 - 1)`; a negative or huge value is a fixed 400 or 404, never a negative index or an OverflowError.
+5. **The PR says how** scripting and eval are off, the viewer CSP and sandbox, the worker CSP, why an opaque sandbox was rejected, the probe results, and why PDF.js and Playwright are needed with their licences.
+6. In `_answer.html` both links stay inside the existing "document still in the library" condition; `test_web_ask` checks no `/source/` link once the document is gone.
+7. U1 test: `answer(id) is None` after `clear_history`.
+8. The viewer page title is fixed ("Source - Manual assistant"), never document text.
+9. **Every `/static/` response gets `default-src 'none'`** (a response's CSP does not apply when the file loads as a script or stylesheet in a page, only when it runs as a worker or is opened as a document), instead of keying on the worker's exact path. `test_web_security`'s header test is updated to expect it on static files.
+10. Eval grep: `\bFunction\s*\(` and `eval(` must not appear in the vendored files; `isEvalSupported` and `enableScripting` must not appear in `pdf.min.mjs`; `getDocument` passes `enableXfa: false` explicitly.
+11. Template lint: the module tag is allowed only in `viewer.html`, the htmx tag only in `base.html`.
+12. **E2E not-found case**: the test changes the saved history chunk text so it is not on the page; there is no `.passage`, the status says nothing is highlighted, and the passage is still shown.
+13. Worker CSP violations are not observed by the page listeners; the docs do not claim they are (the E2E still fails if the worker is blocked, because nothing renders).
+14. `REQUIRE_BROWSER=1` also makes a missing `playwright` module fail, not only missing Chromium.
+15. Units: U1 (vendor and service) and U2 (viewer) are built by one agent in order; U3 (browser test, hostile test, CI) and U4 (docs) follow in parallel.
+16. Needs Tyler: AdGuard on this machine rewrites the app's CSP in Edge and Chrome (it adds `'unsafe-inline'` to style-src and its own host to connect-src, and injects a script on every page). Excluding `127.0.0.1` from AdGuard's filtering is Tyler's choice; the app cannot prevent it.
 
 ## Stage 6: install and upgrade
 
@@ -1806,6 +2058,7 @@ Branch `stage-7-cleanup`. Status: not started.
 
 ## Needs Tyler
 
+- AdGuard on this machine rewrites the app's Content-Security-Policy in Edge and Chrome and injects a script into every page. Exclude `127.0.0.1` from its filtering if you want the policy as the app sends it.
 - Add RM0090 through the app (Tyler said he would). Steps in `docs/MANUAL-CHECKS.md`.
 - Drag and drop a PDF onto the Library drop zone by hand (the browser pane could only set the
   file input). Steps in `docs/MANUAL-CHECKS.md`.
