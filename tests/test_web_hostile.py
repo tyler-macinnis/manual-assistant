@@ -8,7 +8,7 @@ from html.parser import HTMLParser
 
 import pytest
 
-from manual_assistant.client import AIError
+from manual_assistant.client import OLLAMA_URL, AIError
 from manual_assistant.ingest import doc_name
 from manual_assistant.web import core
 
@@ -118,7 +118,7 @@ def visit(tmp_path, client: Hostile) -> tuple[dict, str]:
             assert app.state.indexer.busy
             seen = {path: c.get(path.format(job=job_id)) for path in PAGES}
             form = {"test": "chat", "chat_model": CHAT, "embed_model": EMBED}
-            form |= {"ollama_url": "http://localhost:11434", "context_tokens": "8192"}
+            form |= {"ollama_url": OLLAMA_URL, "context_tokens": "8192"}
             seen[TEST] = c.post("/settings/test", data=form)
         finally:
             client.gate.set()

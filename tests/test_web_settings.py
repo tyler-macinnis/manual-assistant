@@ -3,7 +3,7 @@ the data folder. Model names are never the defaults, so nothing passes by sugges
 
 from html.parser import HTMLParser
 
-from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL
+from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, OLLAMA_URL
 
 from .fakes import FakeClient
 from .pdfgen import make_pdf
@@ -14,7 +14,7 @@ MODELS = {"alpha-chat": ["completion"], "beta-embed": ["embedding"], "gamma-any"
 FORM = {
     "chat_model": "alpha-chat",
     "embed_model": "beta-embed",
-    "ollama_url": "http://localhost:11434",
+    "ollama_url": OLLAMA_URL,
     "context_tokens": "4096",
 }
 
@@ -189,3 +189,10 @@ def test_ollama_text_is_escaped_and_inside_hx_disable(tmp_path):
         assert hostile not in html and "&lt;b hx-get=" in html
         form = html[html.index('<form method="post" action="/settings"') :]
         assert form.split(">", 1)[0].endswith("hx-disable")
+
+
+def test_settings_says_ollama_answers_and_what_it_has(tmp_path):
+    client = FakeClient(models={"alpha-chat": ["completion"], "beta-embed": ["embedding"]})
+    with make_app(tmp_path, client) as app, browser(app) as c:
+        page = c.get("/settings").text
+    assert f"Ollama answers at {OLLAMA_URL} and has 2 models installed." in page

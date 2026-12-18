@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from jinja2 import StrictUndefined
 
-from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL
+from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, OLLAMA_URL
 from manual_assistant.library import LibraryError
 from manual_assistant.web import bind_local, core
 from manual_assistant.web.core import setup_state, templates
@@ -277,7 +277,7 @@ def test_setup_states_and_panel(tmp_path):
 
         client.down = True
         state = setup_state(lib)
-        assert (state.state, state.address) == ("down", "http://localhost:11434")
+        assert (state.state, state.address) == ("down", OLLAMA_URL)
         assert "is it running?" in state.error
         html = render("_setup.html", setup=state)
         assert "You can still search" in html and "Check again" in html

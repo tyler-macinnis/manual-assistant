@@ -33,6 +33,7 @@
   {{ picker("chat", "Chat model", models.chat) }}
   {{ picker("embed", "Embedding model", models.embed) }}
   <h2>Ollama</h2>
+  {% if not models.error %}<p class="ok">Ollama answers at {{ setup.address }} and has {{ (models.chat + models.embed)|unique|list|length }} models installed.</p>{% endif %}
   <label for="ollama_url">Ollama address</label>
   <input id="ollama_url" name="ollama_url" type="url" required value="{{ values.ollama_url }}">
   <label for="context_tokens">Context size (tokens)</label>

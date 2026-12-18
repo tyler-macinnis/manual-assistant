@@ -5,6 +5,7 @@ import time
 import urllib.error
 import urllib.request
 
+from manual_assistant.client import OLLAMA_URL
 from manual_assistant.web import close, create_app
 
 from .pdfgen import make_pdf
@@ -44,7 +45,7 @@ def test_only_the_ollama_address_is_ever_contacted(tmp_path, monkeypatch):
         assert c.get("/history").status_code == 200
 
         form = {"chat_model": "some-chat", "embed_model": "some-embed"}
-        form |= {"ollama_url": "http://localhost:11434", "context_tokens": "8192"}
+        form |= {"ollama_url": OLLAMA_URL, "context_tokens": "8192"}
         for kind in ("chat", "embed"):
             assert c.post("/settings/test", data={**form, "test": kind}).status_code == 200
         for path in ("/", "/settings"):  # Check again: a plain GET of the page
@@ -53,4 +54,4 @@ def test_only_the_ollama_address_is_ever_contacted(tmp_path, monkeypatch):
         close(app)
 
     assert attempts  # the recorder saw the requests, so nothing went around it
-    assert all(url.startswith("http://localhost:11434/") for url in attempts), attempts
+    assert all(url.startswith(OLLAMA_URL + "/") for url in attempts), attempts
