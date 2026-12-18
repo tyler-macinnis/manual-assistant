@@ -12,7 +12,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
-from itertools import pairwise
+from itertools import islice, pairwise
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -99,6 +99,7 @@ def read_pdf(
     """
     pool: ProcessPoolExecutor | None = None
     pending: dict[int, Future | None] = {}  # page index -> its tables; None: find them here
+    queue: list[int] = []  # caption pages not yet handed to the pool
     try:
         try:
             if isinstance(source, bytes):
@@ -122,7 +123,8 @@ def read_pdf(
                             initializer=_open_tables,
                             initargs=(source,),
                         )
-                    pending[i] = _submit(pool, i)  # workers find tables while pypdf reads
+                    queue.append(i)
+                _feed(pool, queue, pending)  # every page: workers find tables while pypdf reads
                 if progress:
                     progress(i + 1, count)
         except Exception as exc:  # pypdf raises many types for damaged or encrypted files
@@ -136,7 +138,7 @@ def read_pdf(
                 f"{name} has no text layer (it looks like a scan), so it cannot be "
                 "indexed. OCR is out of scope."
             )
-        found, errors = _find_tables(source, pending)
+        found, errors = _find_tables(source, pool, queue, pending)
     finally:
         if pool:
             pool.shutdown(wait=True, cancel_futures=True)
@@ -251,13 +253,25 @@ def _worker_tables(index: int) -> list[list[list[str | None]]]:
     return _page_tables(_worker_pdf, index)
 
 
+def _feed(pool: ProcessPoolExecutor | None, queue: list[int], pending: dict) -> None:
+    """Hand queued pages to the pool, two per worker at a time: closing the app waits for the
+    pages in flight, so it must not be every caption page of a long document."""
+    recent = islice(reversed(pending.values()), 2 * TABLE_WORKERS)  # older ones finished first
+    busy = sum(future is not None and not future.done() for future in recent)
+    while queue and (pool is None or busy < 2 * TABLE_WORKERS):
+        index = queue.pop(0)
+        pending[index] = _submit(pool, index)
+        busy += 1
+
+
 def _submit(pool: ProcessPoolExecutor | None, index: int) -> Future | None:
     if pool is None:
         return None
     try:
         return pool.submit(_worker_tables, index)
-    except (BrokenProcessPool, OSError):
-        return None  # a worker failed to start: this process reads the page instead
+    except (RuntimeError, OSError):  # BrokenProcessPool is a RuntimeError
+        # A worker failed to start, or Python is shutting down: this process reads the page.
+        return None
 
 
 def _page_tables(pdf, index: int) -> list[list[list[str | None]]]:
@@ -271,7 +285,10 @@ def _page_tables(pdf, index: int) -> list[list[list[str | None]]]:
 
 
 def _find_tables(
-    source: bytes | Path, pending: dict[int, Future | None]
+    source: bytes | Path,
+    pool: ProcessPoolExecutor | None,
+    queue: list[int],
+    pending: dict[int, Future | None],
 ) -> tuple[dict[int, list], dict[int, Exception]]:
     """Each page's tables, and the error for each page whose tables could not be read.
 
@@ -281,7 +298,9 @@ def _find_tables(
     found: dict[int, list] = {}
     errors: dict[int, Exception] = {}
     here = []
-    for index, future in pending.items():
+    for index in [*pending, *queue]:
+        _feed(pool, queue, pending)  # a page is done: give its worker the next one
+        future = pending[index]
         if future is None:
             here.append(index)
             continue
@@ -316,29 +335,39 @@ def _page_error(exc: Exception) -> Exception:
 def _merge(text: str, tables: list[list[list[str | None]]]) -> tuple[str, list[Table]]:
     """A page's text with each table pdfplumber found in place of pypdf's reading of it.
 
-    The pypdf lines whose letters and digits all occur in the table's cells are its reading.
-    From the first to the last of those, they are replaced by the caption, the header and one
-    line per row; other lines in that span move after the table. A table that does not match
-    at least two lines is left out. Lines outside the span stay pypdf's.
+    A pypdf line fits a table when its letters and digits all occur in the table's cells. The
+    table's reading is the longest unbroken run of fitting lines; it is replaced by the
+    caption, the header and one line per row. A table that matches fewer than two lines is
+    left out. Lines outside the run stay pypdf's.
     """
-    lines = [(line.strip(), False) for line in text.splitlines() if line.strip()]  # (text, ours)
-    merged: list[Table] = []
+    found = []
     for table in tables:
         rows = [row for row in table if any(_cell(c) for c in row)]
-        if len(rows) < 2 or len(rows[0]) < 2:
-            continue  # a boxed note or a figure frame, not a table
+        if len(rows) >= 2 and len(rows[0]) >= 2:  # else a boxed note or a figure frame
+            found.append(rows)
+    lines = [(line.strip(), False) for line in text.splitlines() if line.strip()]  # (text, ours)
+    merged: list[Table] = []
+    for rows in found:
         cells = _norm("".join(c or "" for row in rows for c in row))
         letters = [_norm(line) for line, _ in lines]
-        covered = [
-            not ours and bool(n) and n in cells for n, (_, ours) in zip(letters, lines, strict=True)
-        ]
-        strong = [i for i, n in enumerate(letters) if covered[i] and len(n) >= 4]
+        fits = [not ours and n in cells for n, (_, ours) in zip(letters, lines, strict=True)]
+        covered = [fit and bool(n) for fit, n in zip(fits, letters, strict=True)]
+        # Runs of fitting lines of 4 or more characters, so a stray match elsewhere on the
+        # page, or another table sharing a row, is not taken. "-" fits any table: no break.
+        runs: list[list[int]] = [[]]
+        for i, n in enumerate(letters):
+            if not fits[i]:
+                runs.append([])
+            elif len(n) >= 4:
+                runs[-1].append(i)
+        strong = max(runs, key=len)
         if len(strong) < 2:
             continue
         first, last = strong[0], strong[-1]
         captions = [i for i, (line, ours) in enumerate(lines) if not ours and CAPTION.match(line)]
-        # The caption above the table, else the page's first: pypdf can put it after the rows.
-        cap = next((i for i in reversed(captions) if i < first), captions[0] if captions else -1)
+        cap = next((i for i in reversed(captions) if i < first), -1)
+        if cap < 0 and captions and len(found) == 1:
+            cap = captions[0]  # pypdf can put the caption after the rows (DS8626 p. 51)
         caption = lines[cap][0] if cap >= 0 else ""
         header, body = _header(rows)
         block = [(line, True) for line in [caption, header, *body] if line]
@@ -370,7 +399,8 @@ def _header(rows: list[list[str | None]]) -> tuple[str, list[str]]:
                 top[i] = top[i - 1]
         top = [f"{a} {_cell(b)}".strip() for a, b in zip(top, rest[0], strict=True)]
         rest = rest[1:]
-    return " | ".join(top), [" | ".join(_cell(c) for c in row) for row in rest]
+    # Stripped as the page's lines are, or an empty first or last cell leaves a space.
+    return " | ".join(top).strip(), [" | ".join(_cell(c) for c in row).strip() for row in rest]
 
 
 def _table_heads(lines: list[Line], tables: dict[int, list[Table]]) -> dict[int, list[Line]]:

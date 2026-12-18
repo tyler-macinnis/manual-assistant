@@ -1,3 +1,5 @@
+from concurrent.futures import Future
+
 import pytest
 
 from manual_assistant import ingest
@@ -252,8 +254,8 @@ def test_merge_joins_a_merged_header_and_moves_the_caption_to_the_table():
         ["1", "A1", "VBAT", "-"],
         ["2", "B2", "PC13", "x"],
     ]
-    # pypdf put two rows first and the caption and header after them, as on DS8626 p. 51.
-    text = "Intro.\n1 A1 VBAT -\nSee the notes.\n2 B2 PC13 x\nTable 7. Pin definitions\n"
+    # pypdf put the rows first and the caption and header after them, as on DS8626 p. 51.
+    text = "Intro.\n1 A1 VBAT -\n2 B2 PC13 x\nTable 7. Pin definitions\n"
     text += "Pin number Pin name Notes\nLQFP64 WLCSP90\nAfter."
     caption, header = (
         "Table 7. Pin definitions",
@@ -261,9 +263,111 @@ def test_merge_joins_a_merged_header_and_moves_the_caption_to_the_table():
     )
     rows = ["1 | A1 | VBAT | -", "2 | B2 | PC13 | x"]
     assert ingest._merge(text, [table]) == (
-        "\n".join(["Intro.", caption, header, *rows, "See the notes.", "After."]),
+        # pypdf's reading of the header is a separate run after the caption: it stays.
+        "\n".join(["Intro.", caption, header, *rows, *text.splitlines()[4:]]),
         [(caption, header, rows)],
     )
     assert ingest._merge("a b\nc d", [[["a b"], ["c d"]]]) == ("a b\nc d", [])  # one column
     assert ingest.CAPTION.match("Table 2-1. Pin attributes")
     assert not ingest.CAPTION.match("Table 5 shows the pins")
+
+
+def test_empty_first_and_last_cells_still_repeat_caption_and_header():
+    # An empty Notes column, say: the joined row must not keep the spaces around its pipes.
+    rows = [["", *row[:3], ""] for row in [HEADER, *pin_rows(0, 55)]]
+    lines, grid = ruled_table("Table 3. Pin functions", rows, [4, 8, 24, 14, 6], 1)
+    pdf = make_pdf([["The pins are listed below.", *lines]], rules={0: grid}, font="Courier")
+    pieces = [c.text.splitlines() for c in read_pdf(pdf, "pins").chunks if "| PA" in c.text]
+    assert len(pieces) >= 2
+    for piece in pieces:
+        first = next(i for i, line in enumerate(piece) if line.startswith("| PA"))
+        assert piece[:first][-2:] == ["Table 3. Pin functions", "| Pin | Function | Alternate |"]
+
+
+def test_merge_leaves_a_heading_before_the_table_when_a_line_above_matches_a_cell():
+    # A figure's pin label above the section heading matches a cell of the table below.
+    text = "Wake\n2 Pins\nThe pins are listed below.\nTable 3. Pin functions\n"
+    text += "Pin Function\nPA1 Wake\nPA2 Reset\nAfter."
+    table = [["Pin", "Function"], ["PA1", "Wake"], ["PA2", "Reset"]]
+    merged, _ = ingest._merge(text, [table])
+    assert merged == "\n".join(
+        [*text.splitlines()[:4], "Pin | Function", "PA1 | Wake", "PA2 | Reset", "After."]
+    )
+
+
+def test_two_tables_on_a_page_sharing_a_header_and_a_row_both_survive():
+    power = [HEADER, ["VSS", "Ground", "-", "Shared"], ["VDD", "Supply", "-", "Main"]]
+    ground = [HEADER, ["VSS", "Ground", "-", "Shared"], ["VSSA", "Analog ground", "-", "Filter"]]
+    first, grid = ruled_table("Table 8. Power pins", power, WIDTHS)
+    second, more = ruled_table("Table 9. Ground pins", ground, WIDTHS, 5)
+    pdf = make_pdf([[*first, "Between them.", *second]], rules={0: grid + more}, font="Courier")
+    text = "\n".join(c.text for c in read_pdf(pdf, "pins").chunks)
+    for caption, rows in (("Table 8. Power pins", power), ("Table 9. Ground pins", ground)):
+        assert "\n".join([caption, *(" | ".join(row) for row in rows)]) in text
+    assert "Between them." in text
+
+
+def test_merge_gives_a_caption_below_to_no_table_when_the_page_has_two():
+    text = "Pin Name\nVSS Ground\nVDD Supply\nTable 8. Clocks\nClock Rate\nHSI 16 MHz\nHSE 25 MHz"
+    grid = [["Pin", "Name"], ["VSS", "Ground"], ["VDD", "Supply"]]
+    clocks = [["Clock", "Rate"], ["HSI", "16 MHz"], ["HSE", "25 MHz"]]
+    _, merged = ingest._merge(text, [grid, clocks])
+    assert [caption for caption, _, _ in merged] == ["", "Table 8. Clocks"]
+
+
+class LazyFuture(Future):
+    """Runs its page in this process when the result is asked for."""
+
+    def __init__(self, work):
+        super().__init__()
+        self.work = work
+
+    def result(self, timeout=None):
+        if not self.done():
+            self.set_result(self.work())
+        return super().result()
+
+
+class InlinePool:
+    """Stands in for ProcessPoolExecutor and records the most pages ever in flight."""
+
+    most = 0
+
+    def __init__(self, workers, mp_context, initializer, initargs):
+        initializer(*initargs)
+        self.futures = []
+
+    def submit(self, fn, index):
+        self.futures.append(LazyFuture(lambda: fn(index)))
+        InlinePool.most = max(InlinePool.most, sum(not f.done() for f in self.futures))
+        return self.futures[-1]
+
+    def shutdown(self, wait, cancel_futures):
+        pass
+
+
+class ShutDownPool(InlinePool):
+    def submit(self, fn, index):
+        raise RuntimeError("cannot schedule new futures after interpreter shutdown")
+
+
+def test_the_pool_keeps_only_two_pages_per_worker_in_flight(monkeypatch):
+    # So closing the app waits for a few pages, not for every caption page queued.
+    pdf = twenty_pages()  # 4 caption pages
+    monkeypatch.setattr(ingest, "TABLE_WORKERS", 0)
+    alone = read_pdf(pdf, "twenty")
+    monkeypatch.setattr(ingest, "TABLE_WORKERS", 1)
+    monkeypatch.setattr(ingest, "ProcessPoolExecutor", InlinePool)
+    monkeypatch.setattr(ingest, "_worker_pdf", None)
+    assert read_pdf(pdf, "twenty") == alone
+    assert InlinePool.most == 2
+
+
+def test_a_pool_refusing_work_at_shutdown_reads_the_tables_here(monkeypatch):
+    pdf = twenty_pages()
+    monkeypatch.setattr(ingest, "TABLE_WORKERS", 0)
+    alone = read_pdf(pdf, "twenty")
+    monkeypatch.setattr(ingest, "TABLE_WORKERS", 2)
+    monkeypatch.setattr(ingest, "ProcessPoolExecutor", ShutDownPool)
+    monkeypatch.setattr(ingest, "_worker_pdf", None)
+    assert read_pdf(pdf, "twenty") == alone
