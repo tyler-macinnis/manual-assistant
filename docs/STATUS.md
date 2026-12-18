@@ -1397,7 +1397,7 @@ the real run); joining search when finished (`test_library`); numpy search
 
 ## Stage 4: tables
 
-Branch `stage-4-tables`. Status: gates passed locally; draft pull request open, CI pending. Table reading is on by default: the fallback was not needed.
+Branch `stage-4-tables`. Status: done. Draft pull request https://github.com/tyler-macinnis/manual-assistant/pull/13 (base `stage-3-long-documents`); CI green (10 checks). Table reading is on by default: the fallback was not needed.
 
 Measured before planning (conductor, this machine, 32 logical CPUs): `read_pdf` on DS8626
 (206 pages) 1.82 s best of 3 = 8.9 ms per page (runs 1.89, 1.88, 1.82 s); pdfplumber
@@ -1782,7 +1782,19 @@ Limitations and "What has changed since the snapshot" updated.
 
 ## Stage 5: check the source
 
-Branch `stage-5-viewer`. Status: not started.
+Branch `stage-5-viewer` (local, branched from `stage-4-tables`, not pushed). Status: paused
+before planning.
+
+Paused on 2026-12-18 at Tyler's request, relayed from a side chat: "Be careful not to go over
+the usage limits and be interrupted. Maybe pause after Stage 4 is done, then we'll resume after
+the reset after 6:20." A Stage 5 planning workflow had just started; it was stopped before it
+finished and nothing from it is kept.
+
+Ready for Stage 5: Playwright 1.66.1 is installed in `.venv` and its Chromium headless shell is
+in `%LOCALAPPDATA%\ms-playwright`.
+
+To resume: read this file and the Stage 5 spec, then plan Stage 5 (one planner and a fresh
+check), as for the other stages.
 
 ## Stage 6: install and upgrade
 
