@@ -40,6 +40,9 @@ at the end of [PLAN.md](PLAN.md).
 - Stage 2: requests to Ollama bypass any system proxy and never follow a redirect.
 - Stage 2: the default Ollama address is `http://127.0.0.1:11434`, not `localhost`.
 - Stage 2: the README screenshot is retaken in Stage 7, when the interface is final.
+- Stage 3: a replaced document is hidden from search while its new revision is embedded (no background swap).
+- Stage 3: embedding search is an elementwise multiply and row sum in float64 over a float32 matrix, not `@`, so exact ties keep the Python loop's order.
+- Stage 3: a changed page limit re-reads the documents it affects.
 
 ## Stage 1: library and settings
 
@@ -510,7 +513,7 @@ starts empty and the old `data/index.sqlite` is not imported.
 
 ## Stage 2: the app
 
-Branch `stage-2-app`. Status: gates passed locally; draft pull request open, CI pending.
+Branch `stage-2-app`. Status: done. Draft pull request https://github.com/tyler-macinnis/manual-assistant/pull/11 (base `stage-1-library`); CI green (10 checks).
 
 ### Plan
 
@@ -992,7 +995,315 @@ the app. No test calls a model server (`tests/conftest.py` blocks `client._open`
 
 ## Stage 3: long documents
 
-Branch `stage-3-long-documents`. Status: not started.
+Branch `stage-3-long-documents`. Status: in progress.
+
+### Plan
+
+One planner, then a fresh reviewer.
+
+### Stage 3 plan: long documents
+
+I read PLAN.md, STATUS.md, CLAUDE.md, `ingest.py`, `index.py`, `library.py`, the `web/` package, `__main__.py`, the tests, `evals/run_evals.py` and `ci.yml`. I measured the facts below in `.venv` (numpy 2.5.5, Python 3.15). Nothing in the repository was changed.
+
+#### 0. Facts that shape the plan
+
+| Fact | Consequence |
+| --- | --- |
+| BLAS `M @ q` gives two **identical rows different scores depending on their position**. This happened in 5 of 15 shapes in float64 and 7 of 15 in float32. `(M * q).sum(axis=1)` and einsum always scored them equal. | Exact ties are real: DS8626 and ES0182 both end with the same "IMPORTANT NOTICE" page. The Python loop scored those pages equal and broke the tie by index, but `@` would split them. So use an elementwise multiply in float64, then a row sum (section 1.6). |
+| For 6,000 × 1,024 vectors: the Python loop takes 193 ms, `astype(f64) @` 9 ms, `(M*q).sum(1)` 16 ms. On random data all four methods ranked exactly like the loop. | 16 ms is well under the 200 ms target. |
+| Building `Index(...)` over 6,000 chunks of about 230 words takes 0.48 s. A keyword search takes 0.6 ms. | Rebuilding on every question is the real cost, so the index is cached in memory per `Library`. "Ready to answer" should fit in 3 s. |
+| Making an 1,800-page PDF with `tests/pdfgen.make_pdf` takes 0.12 s and reading it 0.77 s. Page lines must vary in their words, not only their digits, or `_body_lines` drops them as running headers. | The 1,800-page test is cheap. |
+| DS8626 has 206 pages and ES0182 has 45. | Removing the 300-page cap leaves the evals' chunks, and so keyword-check (31/37), unchanged. |
+| CI `retrieval-check` runs `pip install pypdf` only, then runs `keyword-check`, which imports `index.py`. | That step must also install numpy, or CI goes red. |
+| numpy's licence expression is BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0. | All of these allow MIT distribution. |
+| `data/docs/SLAU445.pdf` (676 pages, not committed) is on this machine. | Use it in the real run to show reading past page 300 on a real PDF. |
+
+#### 1. Design
+
+##### 1.1 Page cap setting
+- `read_pdf(..., max_pages=0)`: 0 means every page. `MAX_PAGES` is removed. When a limit applies, the warning wording stays the same: "X has N pages; only the first M were indexed."
+- Settings key `max_pages`, default 0. `set_settings(max_pages=...)` accepts an integer of 0 or more. Anything else raises `LibraryError`, and the message names `manual-assistant settings --max-pages 0`.
+- On the command line: `settings --max-pages N`, printed as "Page limit: none" or "Page limit: N pages". The Settings page gets a number input, "Page limit per document (0 = no limit)".
+- **A changed limit applies to documents already in the library.** `documents.max_pages` records the limit each document was read with. When the library opens, and after the setting changes, a document is re-queued if `max_pages != cap AND (pages = max_pages OR (cap > 0 AND pages > cap))`. Migration 2 sets existing rows to 300, so documents capped before Stage 3 are re-read in full automatically.
+
+##### 1.2 Schema: migration 2
+```sql
+CREATE TABLE chunk_vectors (
+  sha TEXT NOT NULL, version INTEGER NOT NULL, pages INTEGER NOT NULL,  -- which chunking
+  model TEXT NOT NULL,             -- "model|document prefix", the key Cache.vectors uses
+  start INTEGER NOT NULL,          -- first chunk in this batch
+  count INTEGER NOT NULL, dim INTEGER NOT NULL,
+  data BLOB NOT NULL,              -- count*dim float32 unit vectors
+  PRIMARY KEY (sha, version, pages, model, start));
+ALTER TABLE documents ADD COLUMN next_sha TEXT NOT NULL DEFAULT '';   -- a replacement being indexed
+ALTER TABLE documents ADD COLUMN max_pages INTEGER NOT NULL DEFAULT 0;
+UPDATE documents SET max_pages = 300;                                 -- rows so far were read under the old cap
+-- only if a `vectors` table exists (an existing folder): each old whole-document set becomes one batch
+INSERT INTO chunk_vectors SELECT v.sha, v.version, d.pages, v.model, 0, length(v.data)/(4*v.dim), v.dim, v.data
+  FROM vectors v JOIN docs d ON d.sha = v.sha AND d.version = v.version
+  WHERE v.dim > 0 AND length(v.data) = json_array_length(d.chunks) * v.dim * 4;
+DELETE FROM vectors;
+```
+- Chunks depend only on the PDF, `CHUNKER_VERSION` and the number of pages read. So `(sha, version, pages)` identifies the chunking: switching the page limit back reuses the vectors.
+- When the library writes a docs row whose chunks differ from the stored row for the same `(sha, version)` (a `reindex` after a pypdf upgrade, say), it first deletes that row's vectors.
+- Embedding text and normalisation are exactly what `Cache.vectors` uses (`f"{prefix}{c.path}\n{c.text}"`, then `_unit`), so migrated vectors and new ones agree.
+- `Cache.load`, `Cache.vectors` and the `vectors` table stay for the evals. The library stops using `Cache.load` (it deletes by name) and `Cache.embedded`.
+
+##### 1.3 Statuses: a document joins search when its indexing finishes
+| Status | Meaning | Searchable |
+| --- | --- | --- |
+| `queued` / `reading` | The stored PDF must be read, or is being read: a new document, an interrupted read, a chunker or page-limit change. | no |
+| `embedding` | Chunks are stored and vectors are still missing: a first indexing. | no |
+| `ready` | Finished. If the embedding model changes later, vectors are built while the document stays `ready`. | yes |
+| `failed` + error | As in Stage 1. | no |
+
+- `_searchable()` returns `status = 'ready'` only.
+- Hybrid search needs every ready document to have every vector for the model. Otherwise search is keyword only, with the "N of M" note. Documents still being indexed are excluded, so they never switch off hybrid search for the others.
+- `__init__` no longer resets `embedding` to `ready`: that status is now resumable work.
+- If an embedding request fails (`AIError`), every document still pending is finished without vectors (`ready`, or swapped in for a replacement), and the reason is returned, as Stage 1 does today. Documents never wait on Ollama to become searchable.
+
+##### 1.4 Jobs, batches and resuming
+- **`add(source, filename, progress)`**:
+  1. Hashes the source. A `Path` is streamed through `hashlib.file_digest`.
+  2. Runs the Stage 1 checks: same file twice changes nothing; the same file under another name is refused. That check now also looks at `next_sha`.
+  3. Stores `pdfs/<sha>.pdf` by copying through a temp file and `os.replace`. A path is never read whole into memory.
+  4. Records the work before reading it: a new name gets a row with status `reading`; a replacement of a working document sets `next_sha`.
+  5. Calls `read_pdf(self._pdf(sha), name, progress, cap)` and stores the chunks with `INSERT OR REPLACE INTO docs` keyed by sha. Unlike `Cache.load`, it does not delete rows with the same name.
+  6. A new document becomes `embedding`; a replacement stays pending. Refusals behave as in Stage 1: a refused new name stays as `failed`; a refused replacement clears `next_sha`, deletes its file, and returns `failed` with nothing stored.
+  7. Returns a `DocInfo` for the revision just read.
+  - add() never makes a document searchable. That always happens in `process()`.
+- **`process(progress, stop)`**:
+  1. **Reads:** rows `queued`/`reading`, and any `next_sha` without a current-version docs row (a kill during the read of a replacement). The stored copy is checked by a streaming hash (`_intact(sha)` replaces `_stored`, which loaded the whole file into memory).
+  2. **Orphan sweep:** as today. Both `sha` and `next_sha` count as named.
+  3. **Vectors, one document at a time:** first pending documents (`embedding` rows and replacements), then ready documents that lack vectors for the model. For each document:
+     - The resume point is `SUM(count)` for the key; batches are always written in order, so they form a prefix.
+     - For each batch of `EMBED_BATCH` from there: check `stop()` and that the stored embedding model is unchanged, call `client.embed`, then insert the batch in its own transaction and report progress `(done, total)`.
+     - When the document is complete: new documents go to `ready`; replacements are swapped (below).
+  - With no embedding model, step 3 just finishes every pending document.
+  - A batch that has been committed is never embedded again. A batch in flight at a kill was never saved, so it is embedded once on resume.
+- **Replacing an existing name.** The old row keeps `sha` and `status = 'ready'` and stays searchable, while the new revision's chunks and vectors sit under `next_sha`. Both docs rows share a name, but search filters on documents' `(name, sha)`, so their chunk ids never meet. The swap is one transaction:
+  - `sha = next_sha`, `next_sha = ''`, `ready`, new `added_at` and `max_pages`;
+  - delete the old docs row and the old sha's `chunk_vectors`;
+  - then unlink the old PDF.
+  - A newer replacement replaces a pending one; the pending one's chunks, vectors and file are deleted.
+  - Re-adding the old file cancels a pending replacement.
+  - `remove(name)` deletes both revisions, both files, and every `chunk_vectors` row whose sha no document names.
+- **The embedding model changes.** The partial set for the old model stays stored and resumes if that model is chosen again. Vectors for the old model are never deleted on a model change, only when their document is removed or replaced.
+- **Uploads.** The upload route streams each file (`shutil.copyfileobj`, 1 MB at a time) into `<data>/uploads/` after checking `%PDF-` in its first bytes, then calls `indexer.add(name, path)`. The job calls `lib.add(path, ...)` and deletes the upload in `finally`. `create_app` deletes files in `uploads/` older than `ORPHAN_AGE`.
+  - shortcut: an upload still waiting in the queue when the app stops is not resumed (add it again). Recording a row at upload time would fix it if it turns out to matter.
+- **Indexer.**
+  - Still one thread and one job per uploaded document (`add`, then `process`). The startup `process()` resumes everything left in SQLite.
+  - New: `remove()` and `stop()` interrupt embedding at the next batch, through `stop=` (a counter of pending removals behind a lock, plus a stopping flag). The remove job then runs at once, and `process()` is queued after it to resume.
+  - Reading cannot be interrupted: RM0090 takes 1 to 2 minutes at most.
+  - This lifts Stage 2 risk 11 ("remove waits behind indexing").
+
+##### 1.5 The other documents stay searchable
+- The app's `ask_lib` searches ready documents only, while the indexer's `Library` writes batches in short transactions on its own connection.
+- SQLite stays in rollback-journal mode with Python's default 5 s busy timeout.
+- `Library.ask` on an empty search, with some documents still indexing, says: "Your documents are still being indexed. Ask again when the Library page shows them ready (manual-assistant list)."
+- The Ask page's `_empty` counts `ready` documents only, and its message says the same thing.
+
+##### 1.6 numpy search: `index.py`
+- `Index.__init__` stores `self.vectors = np.asarray(vectors, np.float32).reshape(len(chunks), -1)` (an empty list gives shape `(0, 0)`). It accepts a float32 matrix (no copy), a list of `array('f')` (from `build_index` and the evals) or a list of lists (tests).
+- `_by_embedding`:
+  ```python
+  q = np.asarray(self.embed_query(query), dtype=np.float64)
+  # Not @: BLAS sums a row differently by where it sits, so equal rows (the same notice
+  # page in two documents) could score apart; the Python loop scored them equal.
+  scores = (self.vectors * q).sum(axis=1)   # float32*float64 products are exact
+  return np.argsort(-scores, kind="stable")[:RANK_DEPTH].tolist()   # ties: lower index first
+  ```
+- Each float32 × float32 product is exact in float64. The sum then differs from Python's compensated `sum()` by about 1e-16, and equal rows score exactly equal. Stable argsort on `-scores` sorts the same way as `(-score, i)`. Keyword search, `_fuse`, SURE_HITS and the constants are untouched.
+- `build_index` and `Cache` keep their signatures, and the evals change nowhere. Their only new requirement is numpy installed (CI step).
+
+##### 1.7 In-memory index cache, per `Library`
+- On each `search`/`ask`, `_index()` runs two small queries:
+  - `rows = SELECT d.name, d.sha, c.pages FROM documents d JOIN docs c ON c.sha = d.sha AND c.version = ? WHERE d.status = 'ready' ORDER BY d.name`. It reads no chunk JSON.
+  - Per `(sha, pages)`, `SUM(count)` from `chunk_vectors` for the model key and version, over about 400 rows.
+- Keyword part: when `(CHUNKER_VERSION, rows)` changes, load only those shas' chunks, build `Index(chunks)`, and drop the matrix.
+- Vector part: hybrid only if every ready document with chunks has `SUM(count) == len(chunks)`. Build one float32 matrix when `(keyword key, model key)` changes: blobs ordered by document, then `start`, read with `np.frombuffer` and stacked.
+- Per query: `copy.copy(base)` with `.vectors = matrix` and `.embed_query = lambda _q: qvec` (still embedded once, still inside `try` for `AIError`).
+- Invalidation needs no messages between the three `Library` objects, because the key is read from SQLite on every search. A document added, finished, removed or replaced changes `rows`; a chunker or page-limit change changes the status, sha or pages; a model change changes the model key.
+- In the app only `ask_lib` builds a cache. The command line builds one per command.
+
+#### 2. Interface changes
+```python
+### ingest.py
+def read_pdf(source: bytes | Path, name: str, progress: Progress | None = None,
+             max_pages: int = 0) -> Document          # 0 = every page; MAX_PAGES removed
+
+### index.py
+class Index:
+    def __init__(self, chunks: list[Chunk],
+                 vectors: np.ndarray | Sequence[Sequence[float]] | None = None,
+                 embed_query: Callable[[str], Sequence[float]] | None = None) -> None
+    vectors: np.ndarray | None                         # (len(chunks), dim) float32
+### build_index, Cache.load/documents/remove/vectors: unchanged.
+### Cache.embedded: unused after U1; the conductor deletes it and its test lines when integrating U1.
+
+### library.py
+MIGRATIONS = [_create_tables, _vector_batches]
+@dataclass(frozen=True)
+class Settings: chat_model: str; embed_model: str; ollama_url: str; context_tokens: int; max_pages: int
+class Library:
+    def add(self, source: bytes | Path, filename: str, progress: Progress | None = None) -> DocInfo
+    def process(self, progress: Progress | None = None,
+                stop: Callable[[], bool] | None = None) -> str   # stop: checked before each batch
+    def set_settings(self, *, chat_model=None, embed_model=None, ollama_url=None,
+                     context_tokens=None, max_pages: int | None = None) -> Settings
+    # documents/remove/reindex/search/ask/history/pdf_path: same signatures, semantics as in section 1
+
+### web/core.py
+class Indexer:
+    def add(self, filename: str, path: Path) -> None   # the job reads it, then deletes it
+    def remove(self, name: str | None) -> None         # interrupts embedding at the next batch
+    def stop(self) -> None                             # interrupts too, then joins
+### web/__init__.py: create_app makes <data>/uploads and deletes files there older than ORPHAN_AGE
+
+### __main__.py
+###   add: lib.add(Path(file), file, _progress); OSError still gives "refused: ... Check the path."
+###   settings --max-pages N   (0 = no limit)
+```
+- `pyproject.toml` adds `numpy>=2` to `dependencies`, with a comment: "numpy does the embedding search".
+- `ci.yml`: `retrieval-check` runs `pip install pypdf numpy`.
+
+#### 3. Build units (disjoint files, in order)
+
+| Unit | Order | Owns | Notes |
+| --- | --- | --- | --- |
+| **U1 core** | first | `ingest.py`, `index.py`, `library.py`, `pyproject.toml`, `.github/workflows/ci.yml`, `tests/test_ingest.py`, `tests/test_index.py`, `tests/test_library.py`, new `tests/test_chunk_reference.py` and `tests/chunk_reference.json`, plus the one `MAX_PAGES` line in `tests/test_web_library.py` | Commit 1 is the chunk reference against the unchanged `ingest.py` (section 4). Then ingest and index, then library. Some tests searched right after `add`; they now call `process()` first. That is the new rule ("joins search when finished"), not a weakened test, and the PR says so. |
+| **U2 app** | after U1 | `web/core.py`, `web/__init__.py`, `web/library_page.py`, `web/ask_page.py`, `web/settings_page.py`, `templates/settings.html`, `templates/ask.html`, `tests/test_web_core.py`, `tests/test_web_library.py`, `tests/test_web_settings.py`, `tests/test_web_ask.py` | Runs alongside U3. |
+| **U3 CLI and benchmark** | after U1 | `__main__.py`, `tests/test_cli.py`, new `scripts/benchmark.py`, new `tests/test_benchmark.py` | Runs alongside U2. |
+| **U4 docs** | after U2 and U3 | `README.md`, `CLAUDE.md`, `docs/MANUAL-CHECKS.md` | Runs `scripts/benchmark.py` itself for the numbers it writes. |
+
+`docs/STATUS.md` stays the conductor's. After U1, the conductor runs `pip install -e ".[dev]"` so that numpy is recorded as a dependency.
+
+#### 4. Tests
+
+##### Must not change
+- **Chunks** (`test_chunk_reference.py`, U1).
+  - Fixtures:
+    - `evals/fixtures/injection.pdf`, read only.
+    - A doc built with `pdfgen`, using heading lines, a contents page, a revision-history section, running headers and footers on at least 4 pages, and one section longer than `WHOLE_CHARS`, so it splits with overlap.
+    - A doc with no structure, so it falls back to fixed splits.
+    - A 320-page doc.
+  - Capturing "before":
+    1. U1's first commit adds the test file with a `__main__` writer. Run at the stage branch's head with `ingest.py` untouched, the writer dumps `pages`, `warnings` and `[asdict(c) for c in chunks]` for each fixture into `tests/chunk_reference.json`.
+    2. The test passes in that commit, against the old code. Nothing under `evals/` is written.
+    3. The ingest commit changes only the 320-page fixture's call, to `max_pages=300`, the old default. The JSON never changes.
+  - The test reads each fixture both from bytes and from a `Path`, and both must equal the reference.
+  - Real run (conductor): dump the chunks of DS8626 and ES0182 from a worktree at the stage base and from the stage head; the two must be equal. Keyword-check must stay at 31/37.
+- **Rankings** (`test_index.py`, U1).
+  - `LoopIndex(Index)` overrides `_by_embedding` with the old loop: `sum(map(mul, q, row.tolist()))`, sorted by `(-score, i)`.
+  - Corpus: chunks from the reference fixtures plus `CHUNKS`, with two vector sets:
+    - FakeClient's 64-dimensional bag-of-words vectors, which tie often;
+    - seeded random float32 unit vectors, 1,001 × 1,024 and 37 × 1,023, with identical rows planted at offsets that span block boundaries (the case that breaks `@`).
+  - About 20 queries, including some with no keyword hit. Assert identical ids for `keyword`, `embedding` and `hybrid` at `k=TOP_K` and `k=RANK_DEPTH`, and for the full `_by_embedding` list.
+  - Also assert that equal rows come out adjacent, lower index first.
+  - The existing index tests pass unmodified.
+
+##### Build items
+| Item | Test (unit) |
+| --- | --- |
+| `read_pdf(max_pages=…)`, warning wording, `Path` source | `test_ingest` (U1). `test_page_cap…` passes `max_pages=2` instead of monkeypatching. |
+| Page-limit setting | `test_library` (U1): validation; cap 300 on the 1,800-page doc re-reads it to 300 pages with the warning, and 0 re-reads it to 1,800 with none; a migrated row at 300 pages is re-queued. `test_cli` (U3): `settings --max-pages`. `test_web_settings` (U2): the field saves, and a bad value gives 400 with the message. |
+| Migration 2 | `test_library` (U1). Build a Stage 2 folder with `migrate(db, MIGRATIONS[:1])`, `Cache.load` and `Cache.vectors`, then open a `Library`: the document is `embedded`, search is hybrid, and no embed call is made. `user_version` is 2. |
+| Statuses and join-on-finish | `test_library` (U1): after `add`, a new document is `embedding` and not found by search; after `process()` it is `ready` and found. Hybrid search over the others stays on while one is pending. |
+| Replacement in the background | `test_library` (U1): with v1 ready, add v2 and stop process after one batch. v1 is searchable and v2 is not; across a restart the same holds. `process()` then swaps: v2 found, v1 gone, the old PDF and its vectors deleted, ids `NAME:n`. A newer replacement supersedes the pending one. |
+| Batches and resume | `test_library` (U1), see Done when. Also: a model change mid-embedding stops at the next batch; switching back resumes the partial set with no batch embedded twice; old-model vectors are kept. |
+| Index cache | `test_library` (U1). Searching twice with nothing changed builds nothing (monkeypatch `library.Index` to count constructions). A second `Library` adds, processes, removes, or changes the model or chunker version: the first one's next search reflects it. |
+| Uploads to disk | `test_web_library` (U2): the job is given a `Path` under `uploads/` (spy on `Indexer.add`), and `uploads/` is empty after `wait()`; `create_app` removes old upload files. `test_web_core` (U2): `Indexer.add(path)` deletes the file even when the job fails. |
+| Remove and stop interrupt | `test_web_core` (U2): with embedding blocked on an Event, `remove(name)` cuts the job at the next batch, the document is gone, and the other documents resume. |
+
+##### Done when
+- **1,800 pages** (`test_library`, U1, about 2 s). `make_pdf` builds 1,800 pages, each with one line of varied words. `Library.add` followed by `process()` with FakeClient gives `pages == 1800`, no warnings, and `max(page_end) == 1800`. Searching for a word that appears only on page 1,500 cites `p. 1500`.
+- **Stop partway, then resume** (`test_library`, U1).
+  - A document of 7 batches, processed with `stop=lambda: len(client.embed_calls) >= 3`, leaves status `embedding` and 3 batches stored. Then `close()`.
+  - A new `Library` with a new client runs `process()`. The new client makes exactly 4 calls, and across both clients every chunk text is embedded exactly once.
+  - Kill variant: a client that raises `RuntimeError` on its 4th call (a crash, not an `AIError`). After a restart the resumed run makes 4 calls.
+- **A question answered while another document indexes** (`test_web_ask`, U2).
+  - The client blocks `embed` only on the thread named `indexer`.
+  - Document A is ready. B is uploaded, and while it blocks, `ask(c, q about A)` returns a cited answer from A in hybrid mode with nothing from B.
+  - Release the client: B becomes `ready`.
+- **Benchmark** (`scripts/benchmark.py`, U3). Uses a `tempfile.TemporaryDirectory`, never the user's folder.
+  - Builds three PDFs with `tests/pdfgen`, sized like the real set (about 1,750, 206 and 45 pages), with sections of about 1,000 to 1,500 characters, totalling about 6,000 chunks.
+  - Indexes them through `Library.add` and `process()` with an in-script fake client: 1,024 numbers per text from a numpy RNG seeded by the CRC32 of the text. Prints the indexing time (fake embeddings) and the actual chunk count.
+  - `close()`, then measures **ready to answer**: from `Library(folder)` to the first `search()` that returns hybrid results over every chunk. That covers opening and migration checks, loading chunks and vectors, BM25 tokenising, building the matrix and one search. It excludes Python start-up and imports, and the query embedding.
+  - Then 50 varied queries: prints the median and slowest `search()` time, minus the fake client's measured embed time.
+  - Output: `ready to answer: X.XX s (target 3 s)` and `search: median N ms, slowest M ms (target 200 ms, query embedding not counted)`. It fails nothing.
+  - `tests/test_benchmark.py` runs `main()` with about 60 chunks and 8 dimensions and checks both lines print.
+  - In the app, the first question after start or after a document finishes pays the ready time once.
+
+##### Gates
+`pytest`, `ruff check .`, `ruff format --check .`, and `keyword-check` at 31/37 or better. No test calls a model server, and `conftest.py` is unchanged.
+
+#### 5. Docs (U4)
+- **README Limitations:**
+  - Drop "Only the first 300 pages…". Say instead: documents of any length are read, and a page limit can be set in Settings or with `--max-pages`.
+  - Replace "Search is pure Python…" with the real limit: every chunk is kept in memory. The library is sized for a few thousand pages, with the benchmark's measured "ready" and "search" times on this machine (dated), and is not a document library.
+- **README architecture table** (line 37): "300-page cap" becomes "page limit (none by default)". Note numpy for embedding search.
+- **README "What has changed since the snapshot":**
+  - Long documents are read in full; DS8626 and ES0182 are under 300 pages, so their chunks are unchanged.
+  - Embedding search uses numpy, and a test shows it ranks exactly as the measured Python loop did.
+  - Indexing runs in the background and resumes after a restart.
+- **README "Run it":** a document joins search when it has been read and embedded; the progress shown; restarting resumes; `settings --max-pages`.
+- **CLAUDE.md**
+  - Commands: add `python scripts/benchmark.py` and `manual-assistant settings --max-pages N`.
+  - Architecture:
+    - `index.py`: BM25 in Python, embedding search in numpy.
+    - `library.py`: statuses, `next_sha` replacement, `chunk_vectors` saved per batch, the in-memory index cache keyed from SQLite.
+    - `web/`: Indexer interrupts, `uploads/`.
+  - Cache keys: vectors are keyed by sha, chunker version, pages read, `model|prefix` and first chunk.
+  - New rule under "Rules that span files": numpy must rank exactly as the Python loop did; `tests/test_index.py` holds the loop as the reference.
+  - Dependencies: numpy is core.
+- **`docs/MANUAL-CHECKS.md`:** adding RM0090 through the app (Tyler's own check): progress past page 300, asking while it embeds, restarting mid-embedding, then resuming.
+- **PR:** numpy, why it is needed, and its licence expression; the benchmark output, and which target was missed, if any.
+
+#### 6. Risks and decisions
+
+| # | Risk or decision | Recommendation |
+| --- | --- | --- |
+| 1 | `@` versus elementwise multiply and row sum | Elementwise in float64, measured at 16 ms. `@` splits exact ties by row position (measured). Its comment says why. |
+| 2 | A new document is not searchable, even by keyword, until it is embedded. | Follow the spec. Others stay hybrid. If `AIError` interrupts embedding, pending documents join keyword-only search, so none waits on Ollama. |
+| 3 | A re-read (page-limit change, or Stage 4's `CHUNKER_VERSION` bump) hides the document until it is read and embedded again: docs is keyed by sha, so two chunkings of one file cannot coexist. | Accept. Put it in the PR for Stage 4. |
+| 4 | A changed page limit applies to existing documents (`max_pages` column, re-queue rule). | Do it. The fallback, "applies to new reads only, and the Settings page says so", saves about 10 lines but leaves capped documents stuck: re-adding the same file changes nothing. |
+| 5 | Remove and stop interrupt embedding between batches (counter in the Indexer, `stop=` in `process`). | Do it. It is the same seam the resume test needs, and it lifts Stage 2 risk 11. A read in progress (up to about 2 minutes) is not interrupted. |
+| 6 | An upload still queued when the app stops is lost. | Accept with a `shortcut:` comment. The file in `uploads/` is cleaned after an hour. |
+| 7 | Concurrency: three connections in rollback-journal mode; the indexer commits once per batch. | No WAL unless the real run shows "database is locked". Switching to WAL is one pragma in `Library.__init__`. |
+| 8 | Memory: one cached `Index` and matrix per searching `Library` (about 24 MB of vectors, a 49 MB float64 temporary per query, and the BM25 postings). | Accept for about 2,000 pages. The README states the limit. Only `ask_lib` caches in the app. |
+| 9 | The first question after start, or after a document finishes, pays the rebuild (about 1 s at 6,000 chunks). | Accept. No warm-up thread. |
+| 10 | Python's compensated `sum()` and numpy's pairwise sum could order two *distinct* vectors whose scores are within 1e-15. | Accept. It is astronomically rare with real embeddings, and the fixed-corpus test proves equality. |
+| 11 | `Cache.embedded` becomes dead code. | The conductor deletes it and its test lines when integrating U1. `Cache.vectors` and `Cache.load` stay for the evals. |
+| 12 | CI `retrieval-check` lacks numpy. | U1 edits `ci.yml`. Without it CI goes red. |
+| 13 | A model re-pulled with a different vector size under the same name gives a matrix of mixed sizes. | Not handled (rare). Note it for Stage 6's clear-message work. |
+| 14 | `documents()` still runs `json_array_length` over all chunk JSON, which the status poll calls every second. | Accept: tens of milliseconds. |
+| 15 | Two serves, or a serve and the CLI, on one folder. | Unchanged Stage 1 shortcut. Batch inserts are idempotent (primary key), so work done twice is harmless. |
+
+Left out on purpose: a persisted keyword index, shorter vectors, a vector database, WAL, a cross-process job claim, resuming queued-but-unstarted uploads, interrupting a read, warming the cache at start-up, sharing the index cache between `Library` objects, and keeping a re-read document searchable.
+
+What I did not check: none of this design was built or run. The timings come from scratch scripts, not the benchmark. The ready-time estimate (about 1 to 1.5 s at 6,000 chunks) and the concurrency behaviour under real Ollama are open until U3's benchmark and the real run. If the tie test ever fails on CI's CPU, the scoring line in `index.py` is the place to look.
+
+#### Amendments after the plan check
+
+A fresh reviewer checked the plan. These override it:
+
+1. **No `next_sha`, no background swap.** A replacement is read by `add()`; while it reads, the old revision stays searchable. When the new revision reads successfully, the old one's docs row, `chunk_vectors` and PDF are deleted in one transaction (the rule `Cache.load` follows today), and the new revision joins search when it is embedded. A refused replacement leaves the old one untouched, as in Stage 1. Every `next_sha` item in the plan (column, swap, superseding, cancel on re-add, two-revision remove, b11) is dropped.
+2. **`chunk_vectors` key is `(sha, version, model, start)`**: no `pages` column. Whenever a sha's chunks are rewritten (a re-read, a page-limit change, `reindex`), that sha's vectors are deleted in the same transaction. Migration 2 is simpler accordingly.
+3. **`_index()` reads one snapshot**: every read it does (key rows, counts, chunks, blobs) runs inside one `BEGIN ... COMMIT`. `Index.__init__` checks `vectors.shape == (len(chunks), dim)` instead of reshaping; if the stored sizes differ, or the query vector's length differs from the matrix's, search falls back to keyword with a note that names the fix (choose the embedding model again in Settings, or `manual-assistant settings --embed-model NAME`). No `ValueError` reaches the user.
+4. **The page-limit re-queue rule runs only at the start of `process()`**, on the thread that indexes. `set_settings` and `__init__` do not re-queue. Settings' save already queues `process()`; the CLI `settings --max-pages` calls `_process`. Status updates that finish a document are conditional (`WHERE name=? AND sha=? AND status=?`), so a concurrent re-queue is not overwritten.
+5. **`reindex(name)`** deletes that sha's docs row (by sha) and its `chunk_vectors` in one transaction, then queues it.
+6. **CLI `ask` and `search` no longer call `_process()`.** When documents are still being indexed, the message says how to finish: run `manual-assistant add FILE.pdf` again (add runs `process()`, which resumes).
+7. **Shutdown:** `Indexer.stop()` empties the queue before its sentinel (queued uploads are already accepted as lost) and sets the stop flag so embedding stops at the next batch; `close(app)` skips `indexer.lib.close()` if the thread is still alive after the join.
+8. **Remove does not jump the queue**: a remove waits behind queued adds, but the add in progress stops embedding at the next batch. The plan's "runs at once" is corrected in the PR and STATUS; Stage 2 risk 11 is only partly lifted.
+9. **`add()` hashes while it copies** into a temp file in `pdfs/`, then `os.replace`s it to `<sha>.pdf`: one read, always consistent. (pypdf still reads the stored file whole into memory to parse it.)
+10. **Any `Exception` while embedding** (not only `AIError`) finishes the pending documents keyword-only and records the reason, so a document is never left hidden. The kill in the resume test uses a `BaseException` (`KeyboardInterrupt`), which this does not catch.
+11. Small points: batch inserts use `INSERT OR IGNORE`; `count = len(texts)` and the reply length is checked; the per-batch model check reads `self._get("embed_model")`, not `settings()`; upload files are named with a random token (`tempfile.mkstemp` in `uploads/`), never from the uploaded name, and the hostile-text test covers it.
+12. **Changed assertions are listed in the PR** with the reason (a new document joins search when finished): `add()` returns `embedding`; tests that searched right after `add` call `process()` first. The orphan-race test is re-pointed at the library's `read_pdf` call so it still tests the race.
+13. **Benchmark "ready to answer" includes start-up**: it times a subprocess (`sys.executable`) that imports the package, opens the `Library` and runs the first hybrid search, and prints that next to the in-process time. `scripts/benchmark.py` adds the repo root to `sys.path` to import `tests/pdfgen`.
+14. The PR says why the search is an elementwise multiply and row sum in float64 rather than the spec's "matrix product" (BLAS splits exact ties by row position, measured).
+15. The chunk-reference commit reads fixtures from bytes only; the `Path` case is added in the ingest commit. The 1,800-page test asserts `page_start <= 1500 <= page_end`. New model-change tests use non-default names. U1 deletes `Cache.embedded` and its test lines itself. U1 and U2 both touch `tests/test_web_library.py` (U1 only the `MAX_PAGES` line); U2 starts after U1 is integrated.
+16. `Index` rounds hand-written vectors to float32; tests that need exact scores use values exact in float32. The planted-ties test keeps dimension 1,023 so CI on another CPU checks the row-sum behaviour.
+17. Stage 2 documents capped at 300 pages are re-read on upgrade and hidden until read and embedded again; the Library page shows them as reading/embedding, and the README says so.
 
 ## Stage 4: tables
 
