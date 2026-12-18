@@ -37,7 +37,9 @@ at the end of [PLAN.md](PLAN.md).
 - Stage 2: three `Library` objects on one folder (requests, indexer, ask), each used by one thread or behind its own lock, instead of one shared `Library`.
 - Stage 2: htmx 2.0.11 (latest 2.x), polling instead of server-sent events, no `--port` option, the PDF route takes the name as a query parameter.
 - Stage 2: the 500 MB limit applies to one upload request; several large files dropped together are refused with "add them a few at a time".
-- Stage 2: requests to Ollama bypass any system proxy.
+- Stage 2: requests to Ollama bypass any system proxy and never follow a redirect.
+- Stage 2: the default Ollama address is `http://127.0.0.1:11434`, not `localhost`.
+- Stage 2: the README screenshot is retaken in Stage 7, when the interface is final.
 
 ## Stage 1: library and settings
 
@@ -508,7 +510,7 @@ starts empty and the old `data/index.sqlite` is not imported.
 
 ## Stage 2: the app
 
-Branch `stage-2-app`. Status: in progress.
+Branch `stage-2-app`. Status: gates passed locally; draft pull request open, CI pending.
 
 ### Plan
 
@@ -885,6 +887,109 @@ A fresh reviewer checked the merged plan. These override the plan above:
 23. The PDF route is `GET /pdf?name=NAME` (link `/pdf?name=NAME#page=N`), so names made of dots cannot be normalised away by the browser. U3's path test covers `..`.
 24. Dropped: the "replaced since; the page may differ" rule; `historyCacheSize`, `refreshOnHistoryMiss` and the `.htmx-indicator` CSS (nothing uses them; `includeIndicatorStyles:false` stays because htmx would inject an inline style the CSP blocks).
 
+### Build
+
+Six units in three waves, each in its own worktree, integrated by cherry-pick with pytest and
+ruff after each: U1 service (`ask` stage callback, `pdf_path`, the proxy-free opener) and U2
+shell and security (`web/`, Guard, CSRF, Indexer, setup, htmx 2.0.11, `serve`); then U3
+Library, U4 Ask and History, U5 Settings; then U6 (hostile-text and outbound tests, Streamlit
+removed, `run.bat`, CI, README, CLAUDE.md). Deviations kept: htmx `responseHandling` swaps 4xx
+into the target so Guard's 403/411/413 show as text; the polled route is `/library/status` and
+sends `HX-Refresh` when indexing ends; `_macros.html` holds the CSRF field; FastAPI's built-in
+OpenTelemetry is switched off in `create_app` and asserted off.
+
+htmx: npm tarball `htmx.org-2.0.11.tgz`, sha512 checked against the registry's integrity and
+the docs' sha384 SRI; `htmx.min.js` SHA-256
+`d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717`, recorded in
+`manual_assistant/web/static/vendor.json`.
+
+### Found by the real run and fixed
+
+- **Ollama address.** `localhost` resolves to `::1` first; Ollama listens on IPv4 only, and
+  Windows takes about a second to refuse, so every request (tags, show, embed, chat) cost an
+  extra second. `Library.models()` took 16.9 s with 15 models, and since the Ask page's
+  first-run check calls it under the request lock, `POST /ask` took 16.8 s and the stages were
+  never seen. The default is now `http://127.0.0.1:11434`: `/api/tags` 0.15 s, all 15
+  `/api/show` 0.4 s, `POST /ask` 0.54 s, and the stages show.
+- **First run said nothing when all was well.** Settings now says "Ollama answers at ADDRESS
+  and has N models installed."
+
+### Review
+
+Three fresh reviewers (spec, bugs, security), each finding challenged by a refuter. Fixed
+(confirmed): dropping a PDF on the drop zone away from the small file button opened the PDF in
+the tab (the input now covers the zone, CSS only); saving Settings on first run while Ollama
+was down stored "(none)" and stopped the suggested models from ever being pre-selected;
+`bind_local` set no `SO_REUSEADDR` off Windows, so a restart there would move to the next
+port; `run.bat` skipped installing new dependencies into an existing `.venv`. Refuted but
+fixed because they cost a line: the Library page read the table before the busy flag; the
+Ollama client followed redirects to another host (now refused, with a test against two local
+servers). Refuted and not changed: Test uses the saved Ollama address; the outbound test does
+not patch sockets (all requests go through `client._open`); the README screenshot (retaken in
+Stage 7 or listed for Tyler).
+
+### Real run
+
+`python -m manual_assistant --data %TEMP%\ma-s2-run serve --no-browser`, driven in the
+desktop app's browser pane (Chromium), against Ollama with `qwen2.5:7b` and
+`qwen3-embedding:0.6b`:
+
+- Ask page in the dark theme; the question box has focus on load; Enter asks.
+- Settings: pickers by reported capability (12 chat, 3 embedding models), "Test chat model":
+  "OK in 4.0 s"; the data folder shown.
+- Library: ES0182 uploaded through the file input; "Embedding ES0182" with a progress bar
+  while polled; then ready, 45 pages, 112 chunks, hybrid. A text file named `notes.pdf`:
+  "Not added: notes is not a PDF." The file input covers the whole drop zone.
+- Ask "Why does my I2C bus stay busy after a reset?": stages Searching, Reading the excerpts,
+  Checking citations, then the answer citing `ES0182 p. 23 · Start cannot be generated after a
+  misplaced Stop` with its excerpt, time, model, search mode and "What was retrieved (5)"
+  (the extra end-to-end check: pass).
+- The citation opened `/pdf?name=ES0182#page=23` in the browser's PDF viewer at page 23. No
+  console errors and no CSP violations.
+- History lists every answer; after a restart the library and all 5 answers are still there.
+- Ollama address set to a dead port: the Ask page shows "Ollama is not answering" with Check
+  again, and a question returns the keyword passages with the message. No error page.
+- A second `serve` printed `http://127.0.0.1:8766 (8765 was taken)`. `curl -H "Host:
+  evil.example"` got 400; a foreign Origin POST and a token-less POST got 403; the CSP,
+  `nosniff`, `Referrer-Policy` and `Cross-Origin-Resource-Policy` headers are present.
+
+### Finish checklist (everything `app.py` did)
+
+| `app.py` feature | Where now | Shown by |
+| --- | --- | --- |
+| Chat and embedding model pickers | Settings | `test_web_settings.py`; real run |
+| Uploading PDFs | Library drop zone | `test_web_library.py`; real run |
+| Clearing documents | Library: Remove, Remove all | `test_web_library.py` |
+| Indexing progress | Library status region, polled | `test_web_library.py` (blocked embed); real run |
+| Refused files with their reason | Library "Not added" list and failed rows | `test_web_library.py`; real run |
+| Page and chunk counts, warnings | Library table | `test_web_library.py`; real run |
+| Ask | Ask page, job with stages | `test_web_ask.py`; real run |
+| Answer history | History page, kept across restarts | `test_web_ask.py`; real run |
+| Notices | Answer | `test_web_ask.py`, `test_web_hostile.py` |
+| Citations with their excerpt | Answer, link to the PDF page | `test_web_ask.py`; real run |
+| Time taken and the retry note | Answer footer | `test_web_ask.py`; real run |
+| What was retrieved | Answer, `<details>` | `test_web_ask.py`; real run |
+| Clear message when Ollama is not running | Setup panel; passages with a message | `test_web_settings.py`, `test_web_ask.py`; real run |
+| "Load the ST documents" | Not carried over: README gives `fetch_docs.py`, then `manual-assistant add` | README |
+
+### Gates
+
+```
+> pytest
+200 passed, 1 warning
+> ruff check .
+All checks passed!
+> ruff format --check .
+42 files already formatted
+> python evals/run_evals.py keyword-check
+keyword recall@5: 31/37 = 0.838 (floor 0.83)
+missed: s01 s04 r01 r02 b01 b03
+```
+
+The warning is Starlette's notice that its test client will want `httpx2`; it does not affect
+the app. No test calls a model server (`tests/conftest.py` blocks `client._open` and
+`urlopen`).
+
 ## Stage 3: long documents
 
 Branch `stage-3-long-documents`. Status: not started.
@@ -907,4 +1012,6 @@ Branch `stage-7-cleanup`. Status: not started.
 
 ## Needs Tyler
 
-- (none yet)
+- Drag and drop a PDF onto the Library drop zone by hand (the browser pane could only set the
+  file input). Steps in `docs/MANUAL-CHECKS.md`.
+- Open a citation in Firefox, which is not installed here. Steps in `docs/MANUAL-CHECKS.md`.
