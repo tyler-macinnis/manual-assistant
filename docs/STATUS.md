@@ -34,10 +34,14 @@ at the end of [PLAN.md](PLAN.md).
 - The command line runs `process()` (re-read and embed what is missing) before `add`, `search` and `ask`, and after `settings`.
 - History has no size limit (Tyler: kept until cleared).
 - A refused new file stays listed as `failed` with its reason until removed.
+- Stage 2: three `Library` objects on one folder (requests, indexer, ask), each used by one thread or behind its own lock, instead of one shared `Library`.
+- Stage 2: htmx 2.0.11 (latest 2.x), polling instead of server-sent events, no `--port` option, the PDF route takes the name as a query parameter.
+- Stage 2: the 500 MB limit applies to one upload request; several large files dropped together are refused with "add them a few at a time".
+- Stage 2: requests to Ollama bypass any system proxy.
 
 ## Stage 1: library and settings
 
-Branch `stage-1-library`. Status: gates passed locally; draft pull request open, CI pending.
+Branch `stage-1-library`. Status: done. Draft pull request https://github.com/tyler-macinnis/manual-assistant/pull/10 (base `main`); CI green (13 checks).
 
 ### Plan
 
@@ -504,7 +508,382 @@ starts empty and the old `data/index.sqlite` is not imported.
 
 ## Stage 2: the app
 
-Branch `stage-2-app`. Status: not started.
+Branch `stage-2-app`. Status: in progress.
+
+### Plan
+
+Drafted by three planners (Fable) from three angles (minimal; security and untrusted text; user experience and parity), merged by a fourth, then checked by a fresh reviewer.
+
+### Stage 2 plan (merged): the app
+
+Repo: `C:\Users\thmac\Documents\GIT REPOS\manual-assistant`, branch `stage-2-app`.
+
+#### 0. What is verified, and by whom
+
+- **By me, in the repo:** the Stage 2 spec in `docs/PLAN.md`; STATUS amendments 13 and 15; `Library.ask(question)` has no callback yet and `answer.ask` makes two `client.chat` calls; `pyproject.toml` has `packages = ["manual_assistant"]` and the `ui` extra.
+- **By the planners, not re-checked by me:**
+  - npm registry: htmx latest 2.x is **2.0.11**, 0BSD, tarball `https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz`, integrity `sha512-Thx/WtpeOQqSrqBCw/A1cwGJGg4UrVa3+sW0GmrM3p4gJgO89ecH4qtbnyzDDWFvBTqjnIMCgELTNt636dtamA==`.
+  - htmx.org docs (read through a summarising fetch): the minified 2.0.11 file's SRI is `sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg`.
+  - htmx config defaults: `allowEval`, `allowScriptTags`, `includeIndicatorStyles`, `allowNestedOobSwaps` and `selfRequestsOnly` are true; `historyCacheSize` is 10; `refreshOnHistoryMiss` is false.
+  - `allowEval:false` disables trigger filters, `hx-on:` and `js:` values. `hx-disable` covers the element and its descendants and cannot be undone by injected content. Config goes in `<meta name="htmx-config">`. The CSRF token goes in `hx-headers` on `body`.
+  - Installed: starlette 1.10.0, uvicorn 0.56.0, jinja2 3.1.6, python-multipart 0.0.34. `fastapi 0.168.3` and `httpx 0.29.0` resolve on the 3.15 venv (dry run) and pull in pydantic and `opentelemetry-api`.
+  - Starlette's multipart parser spools files to disk and has no per-file size hook. `Library.__init__` resets `embedding` statuses.
+- **Not verified by anyone:**
+  - the SHA-256 of `htmx.min.js` (U2 computes it);
+  - transitive licences of FastAPI (U2 lists them);
+  - that `every 1s` polling and JSON `hx-headers` work with `allowEval:false` (inferred);
+  - that htmx's indicator style is an inline `<style>`;
+  - browser PDF viewers under our CSP.
+
+#### 1. Design
+
+##### Files
+
+```
+manual_assistant/web/__init__.py       create_app(data=None, client=None) -> FastAPI; serve(); bind_local()
+manual_assistant/web/core.py           Guard middleware, check_csrf, templates, render(), locked(), Indexer,
+                                       setup_state(), UPLOAD_LIMIT
+manual_assistant/web/library_page.py   router: /library, /library/docs, /library/upload, /library/remove,
+                                       /library/remove-all, /library/process, /pdf/{name}
+manual_assistant/web/ask_page.py       router: /, /ask, /ask/{id}, /history, /history/clear
+manual_assistant/web/settings_page.py  router: /settings (GET, POST), /settings/test
+manual_assistant/web/templates/        base.html _setup.html | library.html _docs.html |
+                                       ask.html _stages.html _answer.html history.html | settings.html
+manual_assistant/web/static/           htmx.min.js  app.css  vendor.json
+```
+
+- Picked the `web/` package over flat `web_*.py` modules: three page units get disjoint files, and Stage 6 needs only `--collect-data manual_assistant`.
+- `pyproject.toml`: `packages = ["manual_assistant", "manual_assistant.web"]` and `[tool.setuptools.package-data] "manual_assistant.web" = ["templates/*.html", "static/*"]`. Paths come from `Path(__file__).parent`.
+- `FastAPI(docs_url=None, redoc_url=None, openapi_url=None)`: the built-in docs pages load scripts from a CDN.
+- `vendor.json` records name, version, URL, SHA-256 and licence. Stage 5 appends PDF.js.
+- No JavaScript of our own, no cookies, no sessions, no JSON API, no SSE.
+
+##### Routes
+
+Every GET is free of side effects. Every state change is a POST that ends in a 303, except upload, which returns a fragment.
+
+| Route | Does |
+| --- | --- |
+| `GET /` | Ask page; with `?job=ID`, the stages block or the answer |
+| `POST /ask` | Start a job, 303 to `/?job=ID` |
+| `GET /ask/{id}` | Fragment: stages (keeps polling) or `_answer.html` (stops) |
+| `GET /history`, `POST /history/clear` | Saved answers newest first; clear |
+| `GET /library` | Upload form, refused list, documents table |
+| `GET /library/docs` | Table fragment, polled only while the indexer is busy |
+| `POST /library/upload` | htmx multipart post |
+| `POST /library/remove`, `/library/remove-all`, `/library/process` | Name in a form field; "Try again" for vectors |
+| `GET /pdf/{name}` | `FileResponse(lib.pdf_path(name), media_type="application/pdf")`, inline; 404 if unknown |
+| `GET /settings`, `POST /settings`, `POST /settings/test` | Test is `<button formaction>` on the same form |
+| `GET /static/*` | htmx, CSS |
+
+##### Sharing the Library
+
+`create_app` builds **two** `Library` objects on the same folder, both at startup before any work.
+
+- `app.state.lib` with `app.state.lock`: every request handler and the ask thread. Handlers are sync `def` and use `with locked(request) as lib:` in the body.
+- The `Indexer` owns the second. Only its one thread touches it.
+
+Picked two over one (amendment 13) and over three: one lock held through `add()` would freeze the Library page that has to show progress, and a third object buys only concurrent browsing during a chat call. No Library is ever built per request.
+
+##### Indexing seam (Stage 3 replaces the internals, keeps the members)
+
+```python
+class Indexer:                                  # core.py
+    busy: bool
+    progress: dict[str, tuple[str, int, int]]   # name -> ("reading" | "embedding", done, total)
+    refused: list[tuple[str, str]]              # (name, reason) from the last upload
+    note: str                                   # process()'s reason, "" when vectors are fine
+    def add(self, filename: str, data: bytes) -> None   # lib.add, then lib.process
+    def remove(self, name: str | None) -> None          # None removes all
+    def process(self) -> None
+    def wait(self, timeout: float = 30) -> None         # tests
+    def stop(self) -> None
+```
+
+- Internals: a `queue.Queue` of callables and one daemon thread. A job that raises is caught and recorded in `note`, so the thread never dies.
+- Add, remove and process all run in order on that thread, so a remove cannot race an add. Picked this over answering 409 while busy: less code, and the page says "waiting for indexing to finish".
+- `create_app` submits one `process()` at startup (queued re-chunks, missing vectors, interrupted work).
+- `shortcut:` queued uploads are held in memory until read; Stage 3's stored-PDF jobs replace this.
+
+##### Library page
+
+- **Upload:** one form with `hx-post="/library/upload" hx-encoding="multipart/form-data" hx-trigger="change, submit"`. It holds a labelled `<input type="file" multiple accept=".pdf,application/pdf">` styled as a large drop zone, plus an Add button. Browsers accept a drop on a file input, so a drop uploads at once. The limit is stated beside the control.
+- **Refused list:** name and reason, from the route (too big, not a PDF) and from `add()`. Replaced on the next upload. Stored failures also stay as `failed` rows with Remove.
+- **Table (`_docs.html`):** name, status, pages, chunks, search (hybrid, or keyword only), added date, "Open PDF", Remove. Warnings under the row.
+- **Progress:** "Reading: page 212 of 300" or "Embedding: chunk 640 of 1,900" with a labelled `<progress>`. The container carries `hx-get="/library/docs" hx-trigger="every 1s" hx-swap="outerHTML"` only while `indexer.busy`, so polling stops by itself.
+- **Vectors failed:** `indexer.note` with a "Try again" button.
+- **Remove, Remove all, Clear history:** plain form posts. Each is a two-step `<details>` confirm. Picked over `hx-confirm`: no script, and it works inside `hx-disable`.
+
+##### Ask page: htmx polling, not SSE
+
+- All three planners chose polling. SSE needs a second vendored file, a long-lived response through the middleware and awkward tests. The Library page polls anyway.
+- `POST /ask` creates a job under `secrets.token_urlsafe(16)` and starts a thread: `with lock: job.answer = lib.ask(q, on_stage=job.set)`. It then redirects to `/?job=ID`.
+- The poller is `<div role="status" aria-live="polite" hx-get="/ask/ID" hx-trigger="every 1s" hx-swap="outerHTML">`. It shows three fixed labels from a dict (Searching, Reading the excerpts, Checking citations) with the current one marked `aria-current="step"`.
+- **Invariant:** the job holds only a stage name until `Library.ask` returns. The template maps the name through the fixed dict. So no model text can reach a response before validation.
+- When done, the response is `_answer.html` with no `hx-get`. An unknown id gets a 200 "Ask again, or see History". The last 20 jobs are kept.
+- An empty library shows the hint with a link to Library, and starts no job.
+- The form is `<label for=question>`, `<input id=question name=question autofocus required>` and a button, so Enter submits natively.
+- `base.html` carries over app.py's caption about answering only from the loaded PDFs.
+
+##### `_answer.html` (shared by Ask and History)
+
+- Question, keyword-only note, answer, notices (`role="note"`).
+- Each citation as a link with its excerpt in `<pre>`.
+- Footer: time, "needed a retry", chat model, search mode.
+- `<details>` "What was retrieved (N)".
+- No answer: with no chat model chosen, one template branch says "Choose one in Settings"; otherwise `answer.message` as stored. Then the passages.
+
+##### Citations and History
+
+- `<a href="/pdf/{{ c.doc|urlencode }}#page={{ c.page_start }}" target="_blank" rel="noopener">` with visually hidden "(opens in a new tab)".
+- Picked the document name over storing a sha in `Answer`: no schema change. A citation is a link only if a document of that name exists now, else text plus "(no longer in the library)". If `answer.asked_at < doc.added_at`, it adds "replaced since; the page may differ".
+- History: newest first, one "Clear history" button. Removing documents never touches it. `shortcut:` shows the newest 200 and says so.
+
+##### First run and Settings
+
+- `setup_state(lib)` and `_setup.html` live in core. Ask includes the panel while a model is unset; Settings always. Picked inline rendering over an `hx-get` on load: one route fewer.
+- Three states:
+  1. Ollama does not answer at ADDRESS: the error, and "You can still search: questions return the matching passages."
+  2. Ollama runs with no models: `ollama pull <DEFAULT_CHAT_MODEL>` and `ollama pull <DEFAULT_EMBED_MODEL>`, labelled "for example".
+  3. Models exist but none is chosen: a link to Settings.
+- States 1 and 2 have "Check again", a plain GET link.
+- Settings form: two labelled `<select>`s from `lib.models()`, each with "(none)"; a chosen model that is gone shows as "NAME (not installed)". Test per picker shows "OK in 1.2 s" or the error, without saving. Address is `type=url`, context size `type=number min=1`. A `LibraryError` re-renders with status 400 and keeps the typed values. The data folder is shown as text.
+- Any save calls `indexer.process()` (amendment 15).
+
+##### Theme, keyboard, labels
+
+- `app.css`, written whole by U2: `color-scheme: dark`, palette variables, `:focus-visible`, `.visually-hidden`, `.notice`, `.error`, `.dropzone`, `.stages`, `pre.excerpt`, tables, `details`, `progress`, the `.htmx-indicator` rules. Page units add no CSS.
+- `base.html`: `<html lang="en">`, skip link, `<nav>` with `aria-current`, `<main>`.
+- Native controls only, each with a `<label for>` or visible text. No positive `tabindex`.
+
+##### serve
+
+`manual-assistant [--data DIR] serve [--no-browser]`. No `--port`: nobody asked.
+
+- `__main__.main` handles `serve` before opening its own Library and imports `web` lazily, so pypdf-only installs still import the package.
+- It prints "Manual assistant: http://127.0.0.1:8766 (8765 was taken). Ctrl+C stops it." and then calls `webbrowser.open`.
+- It returns 1 with the message on `LibraryError`.
+
+#### 2. Security
+
+One pure-ASGI `Guard` in `core.py`, outermost, in this order: Host, method, Origin, body limit. CSRF is an app-wide dependency. Every refusal is a fixed plain-text body that echoes nothing.
+
+| Item | How |
+| --- | --- |
+| **Bind** | `bind_local(8765)` creates the socket itself on `127.0.0.1`, with `SO_EXCLUSIVEADDRUSE` on Windows and never `SO_REUSEADDR`. It goes to `uvicorn.Server(Config(app, access_log=False, proxy_headers=False, server_header=False)).run(sockets=[sock])`. There is no host option. |
+| **Port taken** | Tries 8765 to 8784 and takes the first free one, with no check-then-bind race. All 20 taken: exit 1 with a message. |
+| **Host** | The hostname part must be exactly `127.0.0.1` or `localhost`, else 400. Applies to every request. Websocket scopes are closed. |
+| **Origin** | Any method other than GET or HEAD must be POST with `Origin == "http://" + Host`, port included, else 403. Missing or `null` is refused. Checked before the body is read. Picked this over passing the port into the app: the same rule, no parameter. |
+| **CSRF issue** | One `secrets.token_urlsafe(32)` per process, no cookie. Rendered as `<body hx-headers='{"X-CSRF-Token":"…"}'>` and as a hidden `csrf_token` field in every form (one macro). |
+| **CSRF check** | `check_csrf` on every non-GET: the header matches by `hmac.compare_digest`; or the body is urlencoded and its `csrf_token` field matches; else 403 "Reload this page". Multipart must carry the header, so an upload body is never read first. Picked the hybrid: plain forms work, and the upload check stays before the body. |
+| **CORS** | No CORS middleware, no `Access-Control-*` header. OPTIONS gets 405. |
+| **Escaping** | `Environment(autoescape=True, undefined=StrictUndefined)`. No `\|safe`, `Markup`, `{% autoescape %}`, inline script, `style=` or `hx-on`. Every `{{ }}` in an attribute is double-quoted. A test greps templates and `web/`. |
+| **CSP** | `Content-Security-Policy: default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` on every response, errors, static files and PDFs included. Picked over `default-src 'none'` plus per-type sources, and without `object-src 'none'`: it is what the spec asks, and it is the least likely to block a browser's PDF viewer. |
+| **Other headers** | `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, `Cache-Control: no-store` (not on `/static`). Not `no-referrer`: it makes browsers send `Origin: null` on form posts. |
+| **htmx config** | `<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true,"includeIndicatorStyles":false,"historyCacheSize":0,"refreshOnHistoryMiss":true,"allowNestedOobSwaps":false}'>`. No `hx-boost`, `hx-push-url`, `hx-on`, trigger filters or OOB swaps. |
+| **hx-disable** | On every element holding PDF, model or Ollama text: the `_answer.html` root, document names, warnings, errors, refused reasons, model names, test results. Polling containers carry `hx-get` themselves and wrap their content in an `hx-disable` child. Plain forms inside still work. |
+| **Upload size** | `UPLOAD_LIMIT = 500 * 1024 * 1024` per request, so per PDF too. A POST with no `Content-Length` gets 411. Every other POST over 64 KB gets 413. An over-limit upload is drained unread and answered with the refusal fragment, so the browser shows our text. Files spool to disk. Picked 411 over counting bytes in `receive`: less code, and uvicorn frames the body by `Content-Length`. |
+| **PDF signature** | The first 5 bytes of each part must be `%PDF-`, checked before the rest is read. Else "NAME is not a PDF" in the refused list. |
+| **Store by hash** | Unchanged: `Library.add` writes `pdfs/<sha256>.pdf`. The uploaded name only passes through `doc_name()`. |
+| **PDF route** | `lib.pdf_path(name)` looks the name up in the database. User input is never joined to a path. |
+| **Static** | `StaticFiles`, plus `mimetypes.add_type("text/javascript", ".js")` and `("text/css", ".css")`: the Windows registry can map `.js` to `text/plain`, and `nosniff` would then block htmx. |
+| **Outbound** | Only `OllamaClient` through `urlopen`. All assets are relative URLs. `webbrowser.open` is called only by `serve`, on our own URL. No external link is fetched by a page. |
+| **Vendored htmx** | 2.0.11, 0BSD. U2 fetches the npm tarball in section 0 once, checks the sha512, extracts `package/dist/htmx.min.js`, checks it against the docs' sha384, commits it, and writes URL and SHA-256 to `vendor.json`. `.gitattributes` gets `*.min.js -text` so the hash holds on Windows. A test re-hashes the file. |
+
+#### 3. Interface changes
+
+```python
+### library.py
+def ask(self, question: str, on_stage: Callable[[str], None] | None = None) -> Answer
+    # "searching" at the start, then "reading" before and "checking" after each chat call:
+    # a name, never model text
+def pdf_path(self, name: str) -> Path
+    # LibraryError when no document has that name or its stored copy is missing
+```
+
+- The callback is a small client wrapper around `chat()` inside `library.py`. Picked over a new `answer.ask` parameter: `answer.py` stays byte-identical, so the eval rule is not in question.
+- `Answer`, the schema, the service messages and `client.py` do not change.
+- `index.py`: only the stale "Streamlit" comment on `check_same_thread`.
+
+#### 4. Build units
+
+Three waves: U1 and U2 together; then U3, U4 and U5 together; then U6.
+
+| Unit | Owns | Needs |
+| --- | --- | --- |
+| **U1 service** | `manual_assistant/library.py`, `manual_assistant/index.py` (comment), `tests/test_library.py` | none |
+| **U2 shell and security** | `web/__init__.py`, `web/core.py`, `templates/base.html`, `templates/_setup.html`, `static/*`, `__main__.py`, `pyproject.toml`, `.gitattributes`, `tests/web.py`, `tests/test_web_security.py`, `tests/test_web_core.py`, `tests/test_cli.py` | none |
+| **U3 Library page** | `web/library_page.py`, `library.html`, `_docs.html`, `tests/test_web_library.py` | U1, U2 |
+| **U4 Ask and History** | `web/ask_page.py`, `ask.html`, `_stages.html`, `_answer.html`, `history.html`, `tests/test_web_ask.py` | U1, U2 |
+| **U5 Settings** | `web/settings_page.py`, `settings.html`, `tests/test_web_settings.py` | U2 |
+| **U6 proofs and removal** | `tests/test_web_hostile.py`, `tests/test_web_outbound.py`; delete `app.py`, `.streamlit/`, `tests/test_app.py`; `run.bat`; `.github/workflows/ci.yml`; `README.md`; `CLAUDE.md` | U3, U4, U5 |
+
+- U2 creates the three page modules as one-line stubs (`router = APIRouter()`); from then on each belongs to its page unit.
+- `pyproject.toml` is U2's (dependencies `fastapi`, `uvicorn`, `jinja2`, `python-multipart`; dev `httpx`; package-data). U6 makes the one later edit, dropping the `ui` extra. The two never run together.
+- **Contract for U3 to U5:** `request.app.state` has `lib`, `lock`, `indexer`, `jobs`; `locked(request)`; `render(request, template, **context)` adds the token; the form macro; `setup_state(lib)`.
+- **`tests/web.py`:** `make_app(tmp_path, client)` with teardown `indexer.stop(); lib.close()`; `browser(app)`, a `TestClient(base_url="http://127.0.0.1:8765")` with Origin and token preset; `upload(c, name, pdf)`, which waits for the indexer; `ask(c, q)`, which polls to the final HTML.
+- **U6 docs:**
+  - `run.bat` runs `.venv\Scripts\manual-assistant serve`.
+  - CI installs `.[dev]`.
+  - README: "Run it" and the two notes from risks 3 and 10.
+  - `CLAUDE.md`: Commands, Architecture, the on-screen untrusted-text rule (autoescape, `hx-disable`, the hostile test), Localhost.
+- **Pull request states:** fastapi (MIT), uvicorn (BSD-3), jinja2 (BSD-3), python-multipart (Apache-2.0), httpx (BSD-3, dev only), htmx 2.0.11 (0BSD, vendored), and the transitive list U2 prints with `importlib.metadata`.
+
+#### 5. Tests
+
+All use `tmp_path` data, `FakeClient` and `TestClient`.
+
+**U1 (`test_library.py`)**
+- Stage sequence `searching, reading, checking`; `reading, checking` twice on a retry; only `searching` with no chat model.
+- `pdf_path` for a known name, an unknown name and a deleted file.
+
+**U2 security (`test_web_security.py`), one failing request each**
+- Host: `evil.example`, `127.0.0.1.evil.example` or missing gets 400 on a page, a static file and a POST. `localhost:8765` passes.
+- Origin: `http://evil.example`, `http://localhost:3000`, `null` and absent each get 403 with a valid token, and nothing changes.
+- CSRF: every POST route found in `app.routes` gets 403 with no token or a wrong one, urlencoded and multipart. The token is accepted as a header and as a urlencoded field. A multipart field alone gets 403.
+- All routes use only GET, HEAD or POST. Each POST route answers GET with 405.
+- No `access-control-*` header on a foreign-Origin GET. OPTIONS gets 405.
+- The exact CSP and the other headers on a page, a fragment, a static file, a 400, a 403 and a 404.
+- `/docs`, `/redoc` and `/openapi.json` are 404.
+- A non-upload POST over 64 KB gets 413. A POST without `Content-Length` gets 411.
+
+**U2 core (`test_web_core.py`, `test_cli.py`)**
+- The hash of `htmx.min.js` equals `vendor.json`, and the file contains `2.0.11`.
+- The meta tag parses as JSON with the seven values.
+- Source lint: no `|safe`, `Markup`, `autoescape`, `style=`, `hx-on`, inline script or `http(s)://` in `src=`, `<link href=`, `action=` or `url(`. `env.autoescape is True`.
+- Static content types are `text/javascript` and `text/css`. An encoded `..` path is 404.
+- Indexer: add then `wait()` leaves the document ready with vectors; `progress` seen for both stages; a refused replacement lands in `refused`; `note` set when the fake's embedding fails; remove and remove all.
+- `setup_state` returns each of its three states, with non-default model names.
+- `bind_local` returns a 127.0.0.1 socket and takes the next port when one is held.
+- `main(["serve"])` with `uvicorn.Server.run` and `webbrowser.open` patched: URL matches. `--no-browser` opens nothing. A newer-schema folder returns 1.
+
+**U3 (`test_web_library.py`)**
+- Upload: listed as ready with pages, chunks and the warning (patched `MAX_PAGES`). Stored only as `pdfs/<sha>.pdf` for filename `..\..\x<script>.pdf`.
+- Refusals with their reason: a non-PDF (nothing stored), a scan, the same file under a second name.
+- A request over a patched `UPLOAD_LIMIT` is refused with the text and leaves the library unchanged.
+- With embedding blocked on an Event: the fragment shows `embedding`, a `<progress>` and `hx-trigger`. Afterwards it has none.
+- Embedding failing: the note, keyword-only wording, and "Try again" builds the vectors.
+- Remove one and remove all; history survives both.
+- `/pdf/NAME` returns the bytes as `application/pdf`, inline. An unknown name is 404.
+
+**U4 (`test_web_ask.py`)**
+- The question input has `autofocus`, a label, and sits in a form with a submit button.
+- With chat blocked: the poll shows "Reading the excerpts" and none of the reply text. After release: answer, notice, citation link `/pdf/m#page=1` with `target="_blank"`, excerpt, time, retrieved list.
+- A rejected first reply shows "needed a retry". Bad citations twice give `NOT_FOUND`, and the reply text is in no response.
+- No chat model, or the fake down: 200 with the message and passages.
+- An empty library: the hint and no job. An unknown job id: the message.
+- History: newest first; survives a new app on the same folder; includes a CLI ask; clears. A removed document keeps its entry, without a link.
+
+**U5 (`test_web_settings.py`)**
+- Pickers follow reported capability, with non-default names. "(none)" unsets. A removed model shows "(not installed)".
+- Save round-trips and triggers processing; a new embedding model ends with every document embedded.
+- A `file://` address or bad context size gives 400 and stores nothing.
+- Test shows seconds, or the error.
+- Ollama down: 200 with the notice and Check again. No models: both `ollama pull` lines.
+- The data folder is shown.
+
+**U6 hostile text (`test_web_hostile.py`, the port of `tests/test_app.py`)**
+- Strings: `<script>alert(1)</script>`, `<img src=x onerror=alert(1)>`, `<b hx-get="/x" hx-trigger="load">`, `![t](http://x/t.png)`.
+- Placed in: the PDF outline title, a `Caution:` line, the model answer, the question, an upload filename, a model name, an Ollama error.
+- Pages: `/`, `/?job=ID`, `/ask/{id}`, `/history`, `/library`, `/library/docs`, `/settings`.
+- On each, parsed with `html.parser`:
+  - no `<img>`; no `<script>` except `src="/static/htmx.min.js"`; no `on*` or `style` attribute; no `hx-get="/x"`; `http://x` never inside an attribute;
+  - the escaped form `&lt;script&gt;` is present on the answer, History and Library;
+  - every text node holding a marker has an `hx-disable` ancestor;
+  - the CSP header is present;
+  - every POST form has the token field, and every visible control has a label.
+
+**U6 outbound (`test_web_outbound.py`)**
+- Default settings, no injected client. `urlopen` is replaced by a recorder that raises `URLError`. `socket.create_connection` and `socket.socket.connect` record and refuse.
+- The test walks every page, uploads, asks, runs Test and checks again.
+- Every recorded URL starts with `http://localhost:11434`, and nothing else was attempted.
+
+#### 6. Finish checklist
+
+| `app.py` feature | New app | Shown by |
+| --- | --- | --- |
+| Both model pickers | Settings selects, by reported capability | `test_web_settings`; real run 3 |
+| Uploading PDFs | Library drop zone, `POST /library/upload` | `test_web_library`; real run 4 |
+| Clearing documents | Remove, Remove all (history kept, per Tyler) | `test_web_library` |
+| Indexing progress | Polled `_docs.html` with `<progress>` | blocked-embed test; real run 4 |
+| Refused files with reason | Refused list and failed rows | `test_web_library` |
+| Page and chunk counts, warnings | Documents table | `test_web_library` |
+| Ask | `/` form, job, poll | `test_web_ask` |
+| Answer history | History page, kept across restarts | `test_web_ask`; real run 8 |
+| Notices | `_answer.html` | `test_web_ask`, hostile test |
+| Citations with excerpt | `_answer.html`, PDF link at `#page=N` | `test_web_ask`; real run 6 |
+| Time taken, retry note | Answer footer | `test_web_ask` |
+| What was retrieved | `<details>` | `test_web_ask` |
+| Ollama not running | Setup panel; ask returns passages with a message | `test_web_settings`, `test_web_ask`; real run 2 |
+| Spinner "Asking model" | Three stages | `test_web_ask` (blocked fake) |
+| Dark theme, localhost only | `app.css`; `bind_local`, Host check | real run; security tests |
+| `plain()` escaping | Autoescape and `hx-disable` | `test_web_hostile` |
+| "Load the ST documents" | Not carried over; README gives `fetch_docs.py`, then `manual-assistant add` | README |
+
+**Real run, in a temp `--data` folder**
+1. `serve` opens the browser; a second `serve` takes 8766.
+2. Ollama stopped: the notice shows, and keyword passages work.
+3. Start Ollama, Check again, pick models, Test.
+4. Drop a long generated PDF: reading, then embedding, with the 300-page warning.
+5. Ask while it embeds: the keyword-only note.
+6. Ask when ready, click the citation: a new tab at the page, in Edge or Chrome and in Firefox.
+7. The devtools console shows no CSP violation. Tab reaches every control; Enter asks.
+8. Restart: history and documents are still there.
+9. An over-limit upload shows our refusal text.
+10. `curl -H "Host: evil"` gets 400.
+11. A built wheel contains `htmx.min.js` and the templates.
+
+#### 7. Risks and decisions
+
+1. **Two Library objects, where amendment 13 says one.** Recommend two. Fallback: one Library and one lock, with pages frozen during indexing.
+2. **The request lock is held during a chat call or a Test,** so another tab's pages wait. The stage poll does not. Accept, with a `shortcut:` comment; Stage 3 gives ask its own Library.
+3. **The 500 MB limit is per request, not per file.** Several large files dropped together are refused with "add them a few at a time". Accept: a per-file limit needs our own multipart parsing.
+4. **Queued uploads and `add(bytes)` hold the PDF in memory.** Accepted in Stage 1; Stage 3 reads from the stored file.
+5. **Upload and stage polling need htmx.** Everything else is plain forms. Accept.
+6. **The CSP on the PDF response may upset a built-in viewer.** One policy everywhere, checked in real run 6. Only if blocked, `/pdf/*` sends `frame-ancestors 'none'` alone, and the headers test says so.
+7. **A stale tab after a restart gets 403 "Reload this page".** Accept; no auto-refresh.
+8. **History links carry no revision.** The name and `added_at` rule above, with no migration.
+9. **Service messages name CLI commands.** One template branch for "no chat model"; the rest as stored. Rewording belongs to Stage 6.
+10. **A second `serve`, or the CLI, on the same data folder** may index twice or reset the shown status (a Stage 1 shortcut). Accept; note in the README.
+11. **Remove waits behind the document being indexed.** Accept; Stage 3's jobs lift it.
+12. **The 300-page cap stays until Stage 3.** Say so in the pull request.
+13. **FastAPI pulls in pydantic and `opentelemetry-api`.** The spec names FastAPI. Install plain `fastapi`; the outbound test covers it and the pull request lists the licences.
+14. **urllib follows redirects and system proxy settings for the Ollama address.** Leave `client.py` alone; the outbound test covers the default address only.
+15. **A drop outside the drop zone opens the PDF in the tab.** Accept with a large zone; preventing it needs custom JavaScript.
+16. **Screenshot in the README.** Retake it in the real run, or list it under "Needs Tyler".
+
+Skipped on purpose: `--port`, a wizard page, upload progress bar, re-index button, light theme, paging beyond 200, JSON API, SSE, storing the sha in history, the "204 while unchanged" poll trick.
+
+Not checked: I ran nothing and re-verified none of the planners' htmx, npm or PyPI facts; the htmx SHA-256, the inferred htmx behaviours in section 0 and the PDF viewer under the CSP are settled by U2's tests and the real run.
+
+#### Amendments after the plan check
+
+A fresh reviewer checked the merged plan. These override the plan above:
+
+1. **Stages must be visible.** `POST /ask` computes everything the job page needs (setup state, empty-library check, chat model) and stores it on the job. `GET /?job=ID`, `GET /ask/{id}` and `base.html` never touch a `Library`. Test: with chat blocked on an Event, `GET /?job=ID` returns before release and shows a stage.
+2. **Asking gets its own `Library`** (a third object on the same folder) behind its own `ask_lock`, so a chat call never holds the request lock and other pages stay responsive. One question at a time.
+3. Each citation shows `excerpt(c, a.answer)` (the lines Stage 5 will highlight), not the whole chunk; U4's test asserts it.
+4. **Polling never replaces forms.** Only a status and progress region is polled (it contains no `<form>`); Remove, Remove all and their `<details>` confirms sit outside it. Test: the polled fragment has no `<form>`. A static `role="status"` wrapper holds the polled child, so screen readers announce it.
+5. Upload: `hx-target` is the polled status region, `hx-swap="outerHTML"`. The refused list lives in that region. `Indexer.busy` is set before `queue.put`. Upload refusals (too big, not a PDF, stale token) return status 200 with the refusal fragment, so htmx swaps them. `Indexer.refused` holds only refusals that leave no `failed` row (route refusals, a refused replacement, the same file under a second name).
+6. The ask thread wraps everything in `try/except Exception`: `job.error` set, a fixed "Something went wrong; ask again" shown with no `hx-get`. Test.
+7. "Check again" is a button in a `<form method="get">`.
+8. First-run state 3 lists the installed model names (inside `hx-disable`).
+9. U6 also fixes README's architecture row for `app.py` and the sentence about `data/index.sqlite` being the Streamlit page's cache. `run.bat` keeps its first-run install, guards on `manual-assistant.exe`, installs `"."`, and runs `serve`.
+10. The Library page shows `indexer.note` with app wording ("use Try again"), not the CLI's "run the command again".
+11. **CSRF for multipart is checked in `Guard`, before the body is read**: any POST with `multipart/form-data` must carry a matching `X-CSRF-Token` header. Urlencoded forms keep the dependency. Test: a tokenless multipart POST gets 403 and the route is never called. The plan's "PDF signature checked before the rest is read" is dropped: the signature is checked on the spooled part.
+12. **No proxy.** `client.py` opens every request through a module-level `_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open`, so a system proxy never receives document text. `tests/conftest.py` blocks `manual_assistant.client._open` as well as `urlopen`; `test_client.py` and the outbound test patch `_open`. U1 owns these three files.
+13. `Guard` sets each security header only when the response has not set it, so Stage 5's viewer can set its own policy. The CSP string is one constant in `core.py`; the hostile test's page list is one module-level constant.
+14. A `RequestValidationError` handler returns a fixed 400 text. Refusal bodies stay fixed but name the fix (e.g. 400 "Open the address that manual-assistant serve printed.", 403 "Reload this page.").
+15. The pull request says why each dependency is needed, not only its licence.
+16. The token is rendered `hx-headers='{{ {"X-CSRF-Token": csrf}|tojson }}'`; the template lint exempts that one attribute.
+17. If Firefox is not installed, the Firefox part of real-run step 6 goes to `docs/MANUAL-CHECKS.md` and "Needs Tyler".
+18. `Library`'s docstring and the index.py comment are updated for the shared, locked use. Decision recorded: three `Library` objects (requests, indexer, ask) instead of amendment 13's one.
+19. `tests/web.py` offers `add_doc(app, name, pdf)` that calls `app.state.indexer.add(...)` then `wait()`; only U3 tests the HTTP upload.
+20. The outbound test patches only `client._open` and `urllib.request.urlopen` (no socket patches: on Windows the event loop uses a loopback `socketpair`).
+21. U2 creates `app.state.jobs = {}`; U4 owns the `Job` class in `ask_page.py`.
+22. `uvicorn.Config(..., host="127.0.0.1", port=<bound port>)`; `bind_local` calls `listen()` before the browser opens; test that the socket accepts a connection.
+23. The PDF route is `GET /pdf?name=NAME` (link `/pdf?name=NAME#page=N`), so names made of dots cannot be normalised away by the browser. U3's path test covers `..`.
+24. Dropped: the "replaced since; the page may differ" rule; `historyCacheSize`, `refreshOnHistoryMiss` and the `.htmx-indicator` CSS (nothing uses them; `includeIndicatorStyles:false` stays because htmx would inject an inline style the CSP blocks).
 
 ## Stage 3: long documents
 
