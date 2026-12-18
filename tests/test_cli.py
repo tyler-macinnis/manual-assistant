@@ -1,27 +1,148 @@
+"""The command line, through main(), with a fake model client and a temporary data folder."""
+
 import json
 
+import pytest
+
 from manual_assistant.__main__ import main
+from manual_assistant.library import Library
 
 from .fakes import FakeClient
 from .pdfgen import make_pdf
 
+VOLTS = make_pdf([["1 Ratings", "The widget runs at up to 12 volts."]], outline=[("1 Ratings", 0)])
+CITATION = "[widget_manual p. 1 · Ratings]"
 
-def test_index_then_ask(tmp_path, capsys):
-    pdf = tmp_path / "widget manual.pdf"
-    pdf.write_bytes(
-        make_pdf([["1 Ratings", "The widget runs at up to 12 volts."]], outline=[("1 Ratings", 0)])
-    )
+
+def reply(answer: str = "12 volts.") -> str:
+    return json.dumps({"answer": answer, "chunk_ids": ["widget_manual:0"]})
+
+
+@pytest.fixture
+def pdf(tmp_path):
+    path = tmp_path / "widget manual.pdf"
+    path.write_bytes(VOLTS)
+    return path
+
+
+def run(capsys, *argv: str, client: FakeClient | None = None) -> tuple[int, str]:
+    code = main(list(argv), client or FakeClient())
+    captured = capsys.readouterr()
+    return code, captured.out + captured.err
+
+
+def test_cli_add_list_ask_from_another_directory(tmp_path, pdf, capsys, monkeypatch):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    for data in (["--data", str(tmp_path / "lib")], []):
+        folder = tmp_path / "lib" if data else tmp_path / "data"  # conftest's variable
+        client = FakeClient([reply()])
+        monkeypatch.chdir(tmp_path)
+        code, out = run(capsys, *data, "add", str(pdf), client=client)
+        assert code == 0 and "widget_manual: added" in out and "1 pages, 1 chunks" in out
+        assert run(capsys, *data, "settings", "--chat-model", "fake-chat", client=client)[0] == 0
+
+        monkeypatch.chdir(elsewhere)
+        code, out = run(capsys, *data, "list", client=client)
+        assert code == 0 and "widget_manual" in out and "ready" in out and str(folder) in out
+        code, out = run(capsys, *data, "ask", "How many volts?", client=client)
+        assert code == 0 and "12 volts." in out and CITATION in out
+
+        assert run(capsys, *data, "remove", "widget_manual", client=client)[0] == 0
+        assert "widget_manual" not in run(capsys, *data, "list", client=client)[1]
+        assert list((folder / "pdfs").iterdir()) == []
+
+
+def test_cli_add_reports_unchanged_replaced_and_refused(tmp_path, pdf, capsys):
+    assert run(capsys, "add", str(pdf))[0] == 0
+    assert "widget_manual: unchanged" in run(capsys, "add", str(pdf))[1]
+    pdf.write_bytes(make_pdf([["1 Ratings", "The widget now takes 24 volts."]]))
+    assert "widget_manual: replaced" in run(capsys, "add", str(pdf))[1]
     scan = tmp_path / "scan.pdf"
     scan.write_bytes(make_pdf([[]]))
-    db = ["--db", str(tmp_path / "i.sqlite"), "--embed-model", "fake-embed"]
-    client = FakeClient([json.dumps({"answer": "12 volts.", "chunk_ids": ["widget_manual:0"]})])
+    code, out = run(capsys, "add", str(scan), str(pdf))
+    assert code == 0 and "scan: refused:" in out and "no text layer" in out
 
-    assert main([*db, "ask", "How many volts?"], client) == 1  # nothing indexed yet
-    assert main([*db, "index", str(pdf), str(scan)], client) == 0
-    out = capsys.readouterr().out
-    assert "1 pages, 1 chunks" in out and "no text layer" in out
 
-    assert main([*db, "ask", "How many volts?"], client) == 0
-    out = capsys.readouterr().out
-    assert "Searching: widget_manual\n" in out
-    assert "12 volts." in out and "[widget_manual p. 1 · Ratings]" in out
+def test_cli_and_service_share_history(tmp_path, pdf, capsys):
+    client = FakeClient([reply()])
+    main(["add", str(pdf)], client)
+    main(["settings", "--chat-model", "fake-chat"], client)
+    assert main(["ask", "How many volts?"], client) == 0
+    lib = Library(tmp_path / "data", client)
+    assert [a.question for a in lib.history()] == ["How many volts?"]
+    lib.close()
+
+
+def test_cli_data_beats_the_environment_variable(tmp_path, pdf, capsys):
+    assert main(["--data", str(tmp_path / "chosen"), "add", str(pdf)], FakeClient()) == 0
+    assert (tmp_path / "chosen" / "library.sqlite").exists()
+    assert not (tmp_path / "data").exists()
+
+
+def test_cli_ask_without_chat_model_exits_zero(pdf, capsys):
+    client = FakeClient()
+    run(capsys, "add", str(pdf), client=client)
+    code, out = run(capsys, "ask", "How many volts?", client=client)
+    assert code == 0 and "No chat model is chosen" in out and "settings --chat-model" in out
+    assert CITATION in out and "12 volts" in out and client.chat_calls == []
+
+    run(capsys, "settings", "--chat-model", "fake-chat", client=client)
+    client.down = True
+    code, out = run(capsys, "ask", "How many volts?", client=client)
+    assert code == 0 and "Ollama" in out and CITATION in out
+
+
+def test_cli_models_and_settings(capsys):
+    client = FakeClient()
+    code, out = run(capsys, "settings", "--chat-model", "fake-chat", client=client)
+    assert code == 0 and "fake-chat" in out
+    assert "Chat model: fake-chat" in run(capsys, "settings", client=client)[1]
+    run(capsys, "settings", "--chat-model", "none", client=client)
+    assert "Chat model: (none)" in run(capsys, "settings", client=client)[1]
+
+    run(capsys, "settings", "--chat-model", "fake-chat", "--embed-model", "fake-embed")
+    code, out = run(capsys, "models", client=client)
+    assert code == 0 and "fake-chat" in out and "fake-embed" in out
+    client.replies.append("OK")
+    code, out = run(capsys, "models", "--test", client=client)
+    assert code == 0 and out.count(" s\n") == 2
+
+    client.down = True
+    code, out = run(capsys, "models", client=client)
+    assert code == 1 and "is it running?" in out
+    code, out = run(capsys, "settings", "--ollama-url", "file:///x", client=client)
+    assert code == 1 and "manual-assistant settings --ollama-url" in out
+
+
+def test_cli_search(pdf, capsys):
+    run(capsys, "add", str(pdf))
+    code, out = run(capsys, "search", "volts", "-k", "3")
+    assert code == 0 and CITATION in out and "12 volts" in out
+    assert "search is by keyword only" in out
+
+
+def test_cli_output_strips_control_characters(tmp_path, capsys):
+    hostile = tmp_path / "widget manual.pdf"
+    hostile.write_bytes(
+        make_pdf([["1 Ratings", "The widget runs at 12 volts.\x1b[2J\x9b"]], [("1 Ratings", 0)])
+    )
+    client = FakeClient([reply("12 volts.\x1b[2J\x9b\x7f")])
+    run(capsys, "add", str(hostile), client=client)
+    run(capsys, "settings", "--chat-model", "fake-chat", client=client)
+    code, out = run(capsys, "ask", "How many volts?", client=client)
+    assert code == 0 and "12 volts." in out and CITATION in out
+    assert not {"\x1b", "\x9b", "\x7f"} & set(out)
+    code, out = run(capsys, "search", "volts", client=client)
+    assert code == 0 and "12 volts." in out and "\x1b" not in out and "\x9b" not in out
+
+
+def test_cli_exit_codes(tmp_path, pdf, capsys):
+    code, out = run(capsys, "ask", "How many volts?")
+    assert code == 1 and "manual-assistant add FILE.pdf" in out
+    assert run(capsys, "search", "volts")[0] == 1
+    code, out = run(capsys, "remove", "nothing")
+    assert code == 1 and "manual-assistant list" in out
+    scan = tmp_path / "scan.pdf"
+    scan.write_bytes(make_pdf([[]]))
+    assert run(capsys, "add", str(scan), str(tmp_path / "missing.pdf"))[0] == 1

@@ -6,6 +6,9 @@ license = "MIT"
 requires-python = ">=3.12"
 dependencies = ["pypdf>=5"]
 
+[project.scripts]
+manual-assistant = "manual_assistant.__main__:main"
+
 [project.optional-dependencies]
 ui = ["streamlit>=1.40"]
 # Ruff is held to one minor version: a new one can change how the formatter lays code out.

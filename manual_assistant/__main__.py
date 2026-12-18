@@ -1,90 +1,229 @@
-"""Command line: python -m manual_assistant index FILE... / ask "QUESTION"."""
+"""Answers questions from your PDFs, citing document and page, from the command line."""
 
 from __future__ import annotations
 
 import argparse
 import sys
+import unicodedata
 from pathlib import Path
 
-from .answer import ask, excerpt
-from .client import (
-    DEFAULT_CHAT_MODEL,
-    DEFAULT_EMBED_MODEL,
-    AIError,
-    LLMClient,
-    OllamaClient,
-)
-from .index import DEFAULT_DB, Cache, build_index
-from .ingest import NoTextLayer, doc_name
+from .answer import excerpt
+from .client import LLMClient
+from .index import TOP_K
+from .ingest import Chunk
+from .library import Library, LibraryError
+
+EMPTY = "The library is empty. Add a PDF: manual-assistant add FILE.pdf"
 
 
-def _progress(label: str, done: int, total: int) -> None:
-    end = "\n" if done == total else ""
-    print(f"\r  {label}: {done}/{total}", end=end, flush=True)
+def _plain(text: str) -> str:
+    """Drop control characters (C0, DEL, C1) so a document cannot send terminal escapes."""
+    return "".join(ch for ch in text if ch in "\n\t" or unicodedata.category(ch) != "Cc")
+
+
+def say(text: str = "", *, err: bool = False, end: str = "\n") -> None:
+    """Every line printed goes through here, so text from a PDF or a model is made plain."""
+    print(_plain(text), end=end, file=sys.stderr if err else sys.stdout, flush=err)
+
+
+def _progress(name: str, stage: str, done: int, total: int) -> None:
+    say(f"  {name}: {stage} {done}/{total}", err=True, end="\n" if done == total else "\r")
+
+
+def _process(lib: Library) -> None:
+    if reason := lib.process(_progress):
+        say(reason, err=True)
+
+
+def _passages(chunks: list[Chunk], text: str) -> None:
+    for chunk in chunks:
+        say(f"\n[{chunk.citation}]")
+        for line in excerpt(chunk, text).splitlines():
+            say(f"    {line}")
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="manual-assistant", description=__doc__)
+    parser.add_argument(
+        "--data",
+        metavar="DIR",
+        help="library folder (default: MANUAL_ASSISTANT_DATA, else per user)",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    add = commands.add_parser("add", help="add PDFs; a new file under an existing name replaces it")
+    add.add_argument("files", nargs="+", metavar="FILE")
+    commands.add_parser("list", help="the documents and the data folder")
+    remove = commands.add_parser("remove", help="remove documents by name")
+    remove.add_argument("names", nargs="+", metavar="NAME")
+    search = commands.add_parser("search", help="the best passages, without a model's answer")
+    search.add_argument("query")
+    search.add_argument(
+        "-k", type=int, default=TOP_K, help="passages to show (default: %(default)s)"
+    )
+    ask = commands.add_parser("ask", help="answer a question from the documents, with citations")
+    ask.add_argument("question")
+    models = commands.add_parser("models", help="the models Ollama has installed")
+    models.add_argument("--test", action="store_true", help="send each chosen model a request")
+    settings = commands.add_parser("settings", help="show or change the settings")
+    settings.add_argument("--chat-model", metavar="M", help='"none" unsets it')
+    settings.add_argument("--embed-model", metavar="M", help='"none" unsets it')
+    settings.add_argument("--ollama-url", metavar="URL")
+    settings.add_argument("--context-tokens", type=int, metavar="N")
+    return parser
 
 
 def main(argv: list[str] | None = None, client: LLMClient | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="manual_assistant", description=__doc__)
-    parser.add_argument("--db", default=str(DEFAULT_DB), help="index cache (default: %(default)s)")
-    parser.add_argument("--embed-model", default=DEFAULT_EMBED_MODEL)
-    parser.add_argument("--keyword-only", action="store_true", help="search without embeddings")
-    commands = parser.add_subparsers(dest="command", required=True)
-    index_cmd = commands.add_parser("index", help="read and index PDFs")
-    index_cmd.add_argument("files", nargs="+", metavar="FILE")
-    ask_cmd = commands.add_parser("ask", help="ask the indexed documents a question")
-    ask_cmd.add_argument("question")
-    ask_cmd.add_argument("--model", default=DEFAULT_CHAT_MODEL, help="chat model")
-    args = parser.parse_args(argv)
-
-    sys.stdout.reconfigure(errors="replace")  # a console that cannot print "·"
-    client = client or OllamaClient()
-    embed_model = None if args.keyword_only else args.embed_model
-    cache = Cache(args.db)
+    args = _parser().parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="replace")  # a console that cannot print "·"
     try:
-        if args.command == "index":
-            docs = []
-            for file in args.files:
-                name = doc_name(file)
-                print(f"{name}: reading")
-                try:
-                    doc = cache.load(
-                        Path(file).read_bytes(), name, lambda d, t: _progress("pages", d, t)
-                    )
-                except (NoTextLayer, ValueError, OSError) as exc:
-                    print(f"  skipped: {exc}")
-                    continue
-                for warning in doc.warnings:
-                    print(f"  note: {warning}")
-                print(f"  {doc.pages} pages, {len(doc.chunks)} chunks")
-                docs.append(doc)
-            if not docs:
-                return 1
-            if embed_model:
-                print(f"Embedding with {embed_model}")
-                build_index(docs, cache, client, embed_model, _progress)
-            print('Indexed. Now: python -m manual_assistant ask "your question"')
-            return 0
-
-        docs = cache.documents()
-        if not docs:
-            print("Nothing is indexed yet. Run: python -m manual_assistant index FILE...")
-            return 1
-        # The cache also holds PDFs once loaded in the app: say what is searched.
-        print("Searching: " + ", ".join(d.name for d in docs) + "\n")
-        index = build_index(docs, cache, client, embed_model)
-        result = ask(args.question, index, client, chat_model=args.model)
-    except AIError as exc:
-        print(f"Model error: {exc}")
+        lib = Library(args.data, client)
+    except LibraryError as exc:
+        say(str(exc), err=True)
         return 1
+    try:
+        return _run(lib, args)
+    except LibraryError as exc:
+        say(str(exc), err=True)
+        return 1
+    finally:
+        lib.close()
 
-    print(result.answer)
-    for notice in result.notices:
-        print(f"\n! {notice}")
-    for chunk in result.citations:
-        print(f"\n[{chunk.citation}]")
-        for line in excerpt(chunk, result.answer).splitlines():
-            print(f"    {line}")
+
+def _run(lib: Library, args: argparse.Namespace) -> int:
+    if args.command == "add":
+        return _add(lib, args.files)
+
+    if args.command == "list":
+        say(f"Data folder: {lib.data}")
+        docs = lib.documents()
+        if not docs:
+            say(EMPTY)
+        for d in docs:
+            status = f"{d.status}: {d.error}" if d.error else d.status
+            vectors = "yes" if d.embedded else "no"
+            say(f"{d.name}  {status}  {d.pages} pages, {d.chunks} chunks, vectors: {vectors}")
+        return 0
+
+    if args.command == "remove":
+        code = 0
+        for name in args.names:
+            if lib.remove(name):
+                say(f"{name}: removed")
+            else:
+                say(f"No document is named {name}. See the names: manual-assistant list", err=True)
+                code = 1
+        return code
+
+    if args.command in ("search", "ask"):
+        if not lib.documents():
+            say(EMPTY, err=True)
+            return 1
+        _process(lib)
+
+    if args.command == "search":
+        found = lib.search(args.query, k=args.k)
+        if found.note:
+            say(found.note)
+        if not found.chunks:
+            say("No passage matches. Try other words.")
+        _passages(found.chunks, args.query)
+        return 0
+
+    if args.command == "ask":
+        result = lib.ask(args.question)
+        if result.note:
+            say(result.note + "\n")
+        if not result.answer:
+            say(result.message)
+            _passages(result.retrieved, args.question)
+            return 0 if result.id else 1
+        say(result.answer)
+        for notice in result.notices:
+            say(f"\n! {notice}")
+        _passages(result.citations, result.answer)
+        return 0
+
+    if args.command == "models":
+        return _models(lib, args.test)
+    return _settings(lib, args)
+
+
+def _settings(lib: Library, args: argparse.Namespace) -> int:
+    changes = {
+        "chat_model": args.chat_model,
+        "embed_model": args.embed_model,
+        "ollama_url": args.ollama_url,
+        "context_tokens": args.context_tokens,
+    }
+    if any(v is not None for v in changes.values()):
+        lib.set_settings(**{k: "" if v == "none" else v for k, v in changes.items()})
+        _process(lib)  # a new embedding model needs vectors
+    s = lib.settings()
+    say(f"Data folder: {lib.data}")
+    say(f"Chat model: {s.chat_model or '(none)'}")
+    say(f"Embedding model: {s.embed_model or '(none)'}")
+    say(f"Ollama: {s.ollama_url}")
+    say(f"Context: {s.context_tokens} tokens")
     return 0
+
+
+def _add(lib: Library, files: list[str]) -> int:
+    before = {d.name: d.sha256 for d in lib.documents() if d.status != "failed"}
+    added = 0
+    for file in files:
+        try:
+            data = Path(file).read_bytes()
+        except OSError as exc:
+            say(f"{file}: refused: {exc.strerror or exc}. Check the path.")
+            continue
+        info = lib.add(data, file, _progress)
+        if info.status == "failed":
+            say(f"{info.name}: refused: {info.error}")
+            continue
+        added += 1
+        old = before.get(info.name)
+        word = "added" if old is None else "unchanged" if old == info.sha256 else "replaced"
+        say(f"{info.name}: {word}, {info.pages} pages, {info.chunks} chunks")
+        for warning in info.warnings:
+            say(f"  note: {warning}")
+    if not added:
+        return 1
+    _process(lib)
+    say('Now: manual-assistant ask "your question"')
+    return 0
+
+
+def _models(lib: Library, test: bool) -> int:
+    found, chosen = lib.models(), lib.settings()
+    if found.error:
+        say(
+            f"{found.error}. Start Ollama, or set its address: manual-assistant settings "
+            "--ollama-url URL",
+            err=True,
+        )
+        return 1
+    for title, names, current in (
+        ("Chat models", found.chat, chosen.chat_model),
+        ("Embedding models", found.embed, chosen.embed_model),
+    ):
+        say(f"{title}:")
+        for name in names:
+            say(f"  {name}{'  (chosen)' if name == current else ''}")
+        if not names:
+            say("  none installed (ollama pull NAME)")
+    say("Choose with: manual-assistant settings --chat-model M --embed-model M")
+    if not test:
+        return 0
+    code = 0
+    for kind, model in (("chat", chosen.chat_model), ("embed", chosen.embed_model)):
+        result = lib.test_model(kind)
+        if result.ok:
+            say(f"{kind} model {model}: ok in {result.seconds:.1f} s")
+        else:
+            say(f"{kind} model {model or '(none)'}: failed: {result.error}")
+            code = 1
+    return code
 
 
 if __name__ == "__main__":
