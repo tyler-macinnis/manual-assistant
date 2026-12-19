@@ -84,7 +84,7 @@ index a document twice or show a stale status until the work finishes.
   ```
 
 - **The zip is Windows only and not code-signed**, so SmartScreen warns and Smart App Control
-  may block it. It is about 57 MB. On macOS and Linux, use the developer route.
+  may block it. On macOS and Linux, use the developer route.
 - Closing the console window stops the app at once. Nothing saved is lost: indexing resumes
   from its last saved batch, and a question in flight is simply not answered.
 
@@ -262,17 +262,17 @@ reason, when Chromium is missing.
 Before a release, run the checks in [docs/MANUAL-CHECKS.md](MANUAL-CHECKS.md). They need
 a clean Windows machine and cover what the tests cannot.
 
-GitHub Actions runs on every push:
+GitHub Actions runs CI on every pull request and every push to main (other branches can be run
+by hand from the Actions tab). It has two jobs:
 
-- lint and format checks (rules in [pyproject.toml](../pyproject.toml));
-- the tests on Ubuntu with Python 3.12 and 3.14 and on Windows with 3.14, with the browser
-  test required (`REQUIRE_BROWSER=1`);
-- the Windows zip: `manual-assistant selftest` on a normal install, then
+- **ubuntu**, on Python 3.12: lint and format checks (rules in
+  [pyproject.toml](../pyproject.toml)), the tests with the browser test required
+  (`REQUIRE_BROWSER=1`), and a keyword-recall check on the pinned ST documents, skipped (not
+  failed) if st.com cannot be reached;
+- **windows**, on Python 3.14: the tests, `manual-assistant selftest` on a normal install, then
   `python scripts/package.py`, which builds the zip, runs the self-test inside the frozen build
   (so a module left out of the bundle fails the job), and builds the wheel. The zip is kept as
-  a 7-day artifact; nothing is published;
-- a keyword-recall check on the pinned ST documents, skipped (not failed) if st.com cannot be
-  reached.
+  a 7-day artifact; nothing is published.
 
 A tag such as `v0.2.0` runs the release workflow: on Windows it runs the tests, then
 `scripts/package.py`, which refuses a tag that does not match the version or a version with no
