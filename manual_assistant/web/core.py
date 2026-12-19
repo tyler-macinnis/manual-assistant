@@ -7,6 +7,7 @@ import contextlib
 import hmac
 import mimetypes
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -66,6 +67,41 @@ templates = Jinja2Templates(
 templates.env.globals.update(
     DEFAULT_CHAT_MODEL=DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL=DEFAULT_EMBED_MODEL
 )
+
+# The library words its messages for the command line; in the app the fix is a page or a
+# button. Rewritten when a page is drawn, so answers already in history read the same way.
+# tests/test_web_messages.py fails when a message in library.py is left with a command.
+APP_WORDING = [
+    (re.compile(p), r)
+    for p, r in (
+        (r"manual-assistant models --test", "Test in Settings"),
+        (r": manual-assistant add FILE\.pdf", " on the Library page"),
+        (r" ?(See the names: manual-assistant list|\(manual-assistant list\))", ""),
+        (
+            r"Choose one: manual-assistant settings --\S+ NAME \(see manual-assistant models\)",
+            "Choose one in Settings",
+        ),
+        (
+            r"manual-assistant settings --\S+ NAME \(see manual-assistant models\)",
+            "choose one in Settings",
+        ),
+        (r" \(manual-assistant settings --\S+ NAME\)", " in Settings"),
+        (r"for example: manual-assistant settings --\S+ ", "for example: "),
+        (r"manual-assistant remove (.+?), then", r"remove \1 on the Library page, then"),
+        (r"run the command again", "use Try again"),
+    )
+]
+
+
+def for_app(text: str) -> str:
+    """A message with its command-line fix replaced by the app's. Always a plain str, never
+    one marked safe, so autoescape still applies to the untrusted text in it."""
+    for pattern, replacement in APP_WORDING:
+        text = pattern.sub(replacement, text)
+    return str(text)  # drops a safe-string subclass
+
+
+templates.env.filters["app"] = for_app
 
 
 def same(given: str, token: str) -> bool:

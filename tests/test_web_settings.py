@@ -119,8 +119,8 @@ def test_bad_values_give_400_store_nothing_and_keep_the_typed_values(tmp_path):
             ({"ollama_url": "file:///etc/passwd"}, "must start with http://"),
             ({"context_tokens": "0"}, "at least 1"),
             ({"context_tokens": "lots"}, "at least 1"),
-            ({"max_pages": "-1"}, "settings --max-pages 0"),
-            ({"max_pages": "lots"}, "settings --max-pages 0"),
+            ({"max_pages": "-1"}, "no limit, for example: 0"),
+            ({"max_pages": "lots"}, "no limit, for example: 0"),
         ):
             r = c.post("/settings", data=FORM | change)
             assert r.status_code == 400, change

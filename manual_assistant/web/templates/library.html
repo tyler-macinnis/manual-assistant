@@ -15,7 +15,7 @@
 <div role="status">{% include "_status.html" %}</div>
 {% if note %}
 <div class="error">
-  <p hx-disable>{{ note }}</p>
+  <p hx-disable>{{ note|app }}</p>
   <form method="post" action="/library/process">
     {{ csrf_field() }}
     <button type="submit">Try again</button>

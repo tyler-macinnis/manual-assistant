@@ -14,7 +14,7 @@
     {% if refused %}
     <div class="error">
       <p>Not added:</p>
-      <ul>{% for _name, reason in refused %}<li>{{ reason }}</li>{% endfor %}</ul>
+      <ul>{% for _name, reason in refused %}<li>{{ reason|app }}</li>{% endfor %}</ul>
     </div>
     {% endif %}
   </div>

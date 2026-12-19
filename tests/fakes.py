@@ -13,8 +13,9 @@ DIM = 64
 class FakeClient:
     """models maps each installed name to the capabilities Ollama reports (None: not reported).
 
-    Set down to make every call fail as if Ollama were not running, or embed_fails
-    to make only embedding requests fail.
+    Set down to make every call fail as if Ollama were not running, embed_fails to make only
+    embedding requests fail, or chat_fails to make only chat requests fail (Ollama stopped
+    after the question was embedded).
     """
 
     def __init__(
@@ -26,6 +27,7 @@ class FakeClient:
         )
         self.down = False
         self.embed_fails = False
+        self.chat_fails = False
         self.embed_calls: list[list[str]] = []
         self.chat_calls: list[list[dict[str, str]]] = []
 
@@ -57,5 +59,7 @@ class FakeClient:
 
     def chat(self, model, messages, response_format=None) -> str:
         self._check()
+        if self.chat_fails:
+            raise AIError("could not reach Ollama at http://fake (is it running?)")
         self.chat_calls.append(messages)
         return self.replies.pop(0)

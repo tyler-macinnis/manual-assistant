@@ -28,7 +28,7 @@
           </details>
         </td>
       </tr>
-      {% if d.error %}<tr class="warning"><td colspan="7">{{ d.error }}</td></tr>{% endif %}
+      {% if d.error %}<tr class="warning"><td colspan="7">{{ d.error|app }}</td></tr>{% endif %}
       {% for w in d.warnings %}<tr class="warning"><td colspan="7">{{ w }}</td></tr>{% endfor %}
       {% endfor %}
     </tbody>
