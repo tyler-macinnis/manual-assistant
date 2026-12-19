@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import webbrowser
+from collections.abc import Iterator
 from pathlib import Path
 
 import uvicorn
@@ -121,6 +122,26 @@ def _config(app: FastAPI, port: int) -> uvicorn.Config:
     )
 
 
+@contextlib.contextmanager
+def _window_title(title: str) -> Iterator[None]:
+    """Name the console window while the app runs; a double-clicked exe shows its path there.
+    shortcut: Windows only, where the exe is; other terminals keep their title."""
+    if sys.platform != "win32":
+        yield
+        return
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    old = ctypes.create_unicode_buffer(1024)
+    had = kernel32.GetConsoleTitleW(old, len(old))  # 0 without a console
+    kernel32.SetConsoleTitleW(title)
+    try:
+        yield
+    finally:
+        if had:  # PowerShell does not put its own title back
+            kernel32.SetConsoleTitleW(old.value)
+
+
 def serve(
     data: str | Path | None = None, client: LLMClient | None = None, browser: bool = True
 ) -> int:
@@ -130,18 +151,21 @@ def serve(
         sock = bind_local()
         port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
-        taken = f" ({PORT} was taken)" if port != PORT else ""
+        taken = f"  ({PORT} was taken)" if port != PORT else ""
         print(
-            f"Manual assistant {__version__}: {url}{taken}. Data folder: {app.state.lib.data}. "
-            "Keep this window open while you use the app; closing it (or Ctrl+C) stops it.",
+            f"Manual assistant {__version__}\n\n"
+            f"  Open      {url}{taken}\n"
+            f"  Library   {app.state.lib.data}\n"
+            "  Stop      Ctrl+C, or close this window\n",
             flush=True,
         )
         if browser:
             webbrowser.open(url)
         # On Ctrl+C uvicorn shuts down, then raises it again: that is a normal stop here.
-        with sock, contextlib.suppress(KeyboardInterrupt):
+        with sock, _window_title("Manual assistant"), contextlib.suppress(KeyboardInterrupt):
             uvicorn.Server(_config(app, port)).run(sockets=[sock])
-        if app.state.indexer.busy:
+        # progress too: the start-up job is busy for a moment with nothing to index.
+        if app.state.indexer.busy and app.state.indexer.progress:
             print(
                 f"Stopping: waiting up to {STOP_WAIT:.0f} seconds for the document being "
                 "indexed. It continues the next time the app starts.",
@@ -149,5 +173,5 @@ def serve(
             )
     finally:
         close(app)
-    print("Manual assistant stopped.", flush=True)
+    print("Stopped.", flush=True)
     return 0

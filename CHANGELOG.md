@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2 - 2026-12-18
+
+- The app's console window opens with a short block in place of one long line: the version,
+  then the address, the library folder and how to stop it, one per line. It prints "Stopped."
+  when it stops.
+- On Windows the console window is titled "Manual assistant" while the app runs.
+
 ## 0.3.1 - 2026-12-18
 
 - Ctrl+C stops the app with one line, "Manual assistant stopped.", where it used to print a

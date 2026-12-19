@@ -225,8 +225,13 @@ def server(monkeypatch):
 def test_cli_serve_prints_and_opens_its_address(server, capsys, tmp_path):
     code, out = run(capsys, "serve")
     url = f"http://127.0.0.1:{server['port']}"
-    assert code == 0 and f"Manual assistant {__version__}: {url}" in out
-    assert f"Data folder: {tmp_path / 'data'}." in out and "(or Ctrl+C) stops it." in out
+    assert code == 0 and out == (
+        f"Manual assistant {__version__}\n\n"
+        f"  Open      {url}\n"
+        f"  Library   {tmp_path / 'data'}\n"
+        "  Stop      Ctrl+C, or close this window\n\n"
+        "Stopped.\n"
+    )
     assert server["opened"] == [url]
     config = server["config"]
     assert (config.host, config.port) == ("127.0.0.1", server["port"])
@@ -244,7 +249,7 @@ def test_cli_serve_stops_on_ctrl_c_with_one_line(server, capsys, monkeypatch):
 
     monkeypatch.setattr("uvicorn.Server.run", interrupted)
     code, out = run(capsys, "serve", "--no-browser")
-    assert code == 0 and out.endswith("Manual assistant stopped.\n")
+    assert code == 0 and out.endswith("\nStopped.\n")
     assert "Traceback" not in out
 
 
