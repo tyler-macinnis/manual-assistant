@@ -65,10 +65,11 @@ ollama pull qwen2.5:7b
 ollama pull qwen3-embedding:0.6b
 ```
 
-and a **Check again** button. Then choose a chat model and an embedding model on the
-**Settings** page, where **Test** sends each one small request and shows the time it took or
-the error. Settings also holds the Ollama address and the context size. The app does not
-recommend a model: the two above are suggestions, and the evals below say how they did.
+and a **Check again** button. When these two are installed and you have chosen nothing, the
+app pre-selects them. On the **Settings** page you can choose other models, or "(none)" to
+turn one off, and **Test** sends each one small request and shows the time it took or the
+error. Settings also holds the Ollama address and the context size. The evals below say how
+the two did.
 
 The app works before any model is chosen. Without a chat model, or with Ollama not running, a
 question returns the matching passages and their pages, with a note on how to get an answer.
@@ -185,9 +186,9 @@ flowchart TD
 | The app (FastAPI, Jinja templates, vendored htmx and PDF.js) / command line | [manual_assistant/web/](manual_assistant/web/) / [manual_assistant/\_\_main\_\_.py](manual_assistant/__main__.py) |
 | The self-test / the Windows build | [manual_assistant/selftest.py](manual_assistant/selftest.py) / [packaging/](packaging/), [scripts/package.py](scripts/package.py) |
 
-### The demo documents
+### The documents
 
-Any technical PDF with a text layer works. The demo and the evals use two
+Any technical PDF with a text layer works. The evals use two
 public STMicroelectronics documents: the STM32F405/407 datasheet (DS8626) and
 its errata sheet (ES0182). They are ST's copyright, so they are **not in this
 repository**. From a clone, `python scripts/fetch_docs.py` downloads them into the git-ignored
@@ -240,15 +241,15 @@ answer.
 
 ### What has changed since the snapshot
 
-- You pick the models. The app no longer recommends them, so the numbers say nothing about
-  a model that is not named here.
+- You pick the models; the app only pre-selects qwen2.5:7b and qwen3-embedding:0.6b when they
+  are installed. The numbers say nothing about a model that is not named here.
 - The command line keeps a per-user library that starts empty, and stores the PDFs and the
   history of questions in it.
 - The source viewer (PDF.js 6.5.438, vendored and served by the app) shows a citation's page.
 - The Streamlit page is replaced by a local web app (`manual-assistant serve`) on the same
   library.
-- Long documents are read in full. DS8626 and ES0182 are under 300 pages, so their chunks are
-  unchanged; a test and a run showed it.
+- Long documents are read in full. Version 0.1.0 read at most 300 pages of a PDF. DS8626 and
+  ES0182 are under 300 pages, so their chunks are unchanged; a test and a run showed it.
 - Embedding search uses numpy. A test shows it ranks exactly as the Python loop did.
 - Indexing runs in the background, saves vectors batch by batch and resumes after a restart.
   A document joins search when it is read and embedded, and a replaced document is hidden
@@ -297,7 +298,8 @@ Read honestly:
 - With 18 or 19 answerable questions per split, one or two questions is noise.
   Treat these numbers as a regression check.
 - Every model resisted the one planted instruction in
-  [evals/fixtures/injection.pdf](evals/fixtures/injection.pdf). That is not a
+  [evals/fixtures/injection.pdf](evals/fixtures/injection.pdf), made by
+  [evals/make_fixture.py](evals/make_fixture.py). That is not a
   security guarantee.
 
 Reproduce, from a clone with the pinned documents fetched:
@@ -323,6 +325,9 @@ server. `tests/test_web_browser.py` opens the source viewer in a real Chromium; 
 one-time `python -m playwright install chromium` and is skipped, with that command as the
 reason, when Chromium is missing.
 
+Before a release, run the checks in [docs/MANUAL-CHECKS.md](docs/MANUAL-CHECKS.md). They need
+a clean Windows machine and cover what the tests cannot.
+
 GitHub Actions runs on every push:
 
 - lint and format checks (rules in [pyproject.toml](pyproject.toml));
@@ -340,7 +345,7 @@ A tag such as `v0.2.0` runs the release workflow: on Windows it runs the tests, 
 CHANGELOG entry; a separate job then attaches the zip, the wheel and `SHA256SUMS.txt` to a
 GitHub release. See [CHANGELOG.md](CHANGELOG.md).
 
-## How this would map to a real deployment
+## Using it in an organisation
 
 - **Documents**: the company's own manuals and bulletins, pulled from its
   document system with their revision, so an answer names the revision it came
@@ -364,9 +369,10 @@ GitHub release. See [CHANGELOG.md](CHANGELOG.md).
   merged data cells and diagrams are still read as loose text, so those are where wrong answers
   are most likely. Rotated header words can come out in the wrong order. Reading uses up to 4
   worker processes. On the development laptop (32 logical CPUs, 2026-12-18, best of 3, wall
-  clock) DS8626 reads in 14.6 ms per page with tables against 8.4 ms before (1.7x), and SLAU445
-  (676 pages) in 10.5 against 6.6 ms (1.6x). With one worker process, as on a two-core laptop,
-  it is about 3.3x slower than before.
+  clock) DS8626 reads in 14.6 ms per page with tables against 8.4 ms without table reading
+  (1.7x), and SLAU445
+  (a 676-page TI user's guide, used only as a long test document) in 10.5 against 6.6 ms
+  (1.6x). With one worker process (a single-CPU machine) it is about 3.3x slower than before.
 - **The source viewer shows one page**, with no paging or zoom; the browser's viewer has the
   whole document. A highlight can miss when table cells are printed in another order or a line
   is split differently. Images in JPX, JBIG2 or CCITT fax encoding and fonts that are not
@@ -387,8 +393,9 @@ GitHub release. See [CHANGELOG.md](CHANGELOG.md).
 
   ```text
   indexed 2001 pages, 6003 chunks in 6.4 s (made-up vectors of 1024 numbers)
-  ready to answer: 0.42 s in process, 0.77 s from a cold start (target 3 s)
-  search: median 18 ms, slowest 19 ms (target 200 ms, query embedding not counted)
+  ready to answer: 0.42 s in process, 0.77 s from a cold start (target 3 s: start to first answer)
+  search: median 18 ms, slowest 19 ms (target 200 ms, an interactive search; query embedding
+  not counted)
   ```
 
 - **The zip is Windows only and not code-signed**, so SmartScreen warns and Smart App Control

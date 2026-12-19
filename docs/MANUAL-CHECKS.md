@@ -9,7 +9,7 @@ Use a Windows PC that has never had the app, Python or Ollama, or a second, new 
 account if there is no spare PC. This check uses the real data folder of that account,
 `%LOCALAPPDATA%\manual-assistant`, so do not run it on your own account.
 
-1. Download the zip: the `windows-zip` artifact of a pull request's CI run (Actions, the run,
+1. Download the zip: the `windows-zip` artifact of any CI run (Actions, the run,
    Artifacts), or `manual-assistant-0.2.0-windows.zip` from Releases once v0.2.0 exists.
    Right-click it, **Extract All**. Pass: one folder holding `manual-assistant.exe`,
    `_internal` and `LICENSE.txt`.
@@ -19,8 +19,10 @@ account if there is no spare PC. This check uses the real data folder of that ac
    closes at once, or shows a traceback.
 3. With Ollama not installed, the app shows "Ollama is not answering" and a **Check again**
    button. Install Ollama, run `ollama pull qwen2.5:7b` and `ollama pull qwen3-embedding:0.6b`,
-   then click **Check again**. Pass: the panel now asks you to choose the models.
-4. On **Settings**, choose both models and click **Test** for each. Pass: each shows a time.
+   then click **Check again**. Pass: the panel disappears, and Settings shows both models
+   already chosen.
+4. On **Settings**, check both models are chosen and click **Test** for each.
+   Pass: each shows a time.
    On **Library**, add a PDF and wait for it to be ready. On **Ask**, ask a question it
    answers, then click the citation. Pass: a cited answer, and the viewer opens the cited page
    with the lines highlighted.
@@ -28,8 +30,7 @@ account if there is no spare PC. This check uses the real data folder of that ac
    again. Pass: the document is in **Library** and the answer is in **History**.
 6. Replace the app: extract a newer build (a later CI artifact) into a new folder, close the
    old app, delete the old folder, and start the new one. Pass: the library and history are
-   still there, and the console still says 0.2.0 (both builds carry that version until the
-   next release).
+   still there, and the console still shows the version (a build of the same version is fine).
 7. Close the app and delete its folder. Pass: `%LOCALAPPDATA%\manual-assistant` is still there,
    with `library.sqlite` and `pdfs`. Delete it to finish.
 8. Once the v0.2.0 tag exists, on a machine with Python 3.12 or newer:
@@ -72,8 +73,8 @@ such as ES0182 already in the library. RM0090 is the STM32F4 reference manual, o
 pages.
 
 1. Open **Library** and add RM0090.
-2. Watch the progress go past page 300. Pass: it keeps counting pages, and the finished
-   document lists all its pages. Fail: it stops at 300.
+2. Watch the progress go past page 300 (0.1.0 stopped there). Pass: it keeps counting
+   pages, and the finished document lists all its pages. Fail: it stops at 300.
 3. While it embeds, open **Ask** and ask about the short document. Pass: you get an answer
    from it. Fail: Ask hangs until RM0090 finishes.
 4. Close the app (Ctrl+C) in the middle of embedding, then start it again with the same

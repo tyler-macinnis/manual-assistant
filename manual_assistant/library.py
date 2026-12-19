@@ -2,7 +2,8 @@
 settings and the history. No interface code: the command line and the app both call this.
 
     <data>/library.sqlite      Cache's docs table (chunks), chunk_vectors (saved batch by
-                               batch), documents, history, settings
+                               batch), documents, history, settings, and Cache's empty
+                               vectors table (only the evals' own file uses it)
     <data>/pdfs/<sha256>.pdf   each PDF as added, named by content
     <data>/backups/            library.sqlite as it was before each of the last migrations
 """

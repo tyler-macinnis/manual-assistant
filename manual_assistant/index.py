@@ -24,6 +24,7 @@ SURE_HITS = 2  # each search's top hits always reach the answer step
 RRF_K = 60  # the constant from the reciprocal rank fusion paper
 BM25_K1, BM25_B = 1.5, 0.75
 IDENTIFIER_BOOST = 2.0  # weight of a part number, pin or peripheral name in the query
+# Chunks per Ollama request and per saved batch: a kill loses at most one batch.
 EMBED_BATCH = 16
 
 TOKEN = re.compile(r"[a-z0-9]+")

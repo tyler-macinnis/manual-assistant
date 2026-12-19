@@ -13,8 +13,9 @@ Every PDF is treated as hostile input. It is parsed by:
 
 - **pypdf**, for the text, in the app's own process.
 - **pdfplumber and pdfminer.six**, for tables. pdfplumber is pinned below 0.12 and
-  pdfminer.six has a floor of 20251107. They run in spawned worker processes so reading is
-  faster; those workers run as you, with your rights, and are **not a sandbox**.
+  pdfminer.six has a floor of 20251107. They usually run in spawned worker processes so reading
+  is faster; PDFs of 16 pages or fewer, and pages whose worker failed, are parsed in the app's
+  own process. The workers run as you, with your rights, and are **not a sandbox**.
 - **PDF.js** (6.5.438, vendored and served by the app), in the browser, to show a cited page:
   - Its worker, which parses the PDF, is served with `default-src 'none'`, so it can fetch
     nothing. Every file under `/static/` gets that policy.
@@ -43,7 +44,7 @@ A valid citation is still not a correct reading, so check the cited page.
 - It listens on **127.0.0.1 only**. There is no option to listen wider.
 - Any web page you visit can still send requests to it, so every request is checked before it
   reaches a route: the Host must be `127.0.0.1` or `localhost` (against DNS rebinding), only
-  GET and POST are allowed, a POST's Origin must be the app, and every POST carries the
+  GET, HEAD and POST are allowed, a POST's Origin must be the app, and every POST carries the
   process's CSRF token. WebSocket connections are refused.
 - Every response carries a Content-Security-Policy (`default-src 'self'`, `base-uri 'none'`,
   `form-action 'self'`, `frame-ancestors 'none'`; stricter on the viewer and static files),

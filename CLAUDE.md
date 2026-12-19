@@ -78,10 +78,11 @@ Front ends call only `Library`: `manual_assistant/__main__.py` (command line) an
 - `core.py`: `Guard`, the outermost ASGI layer (Host, method, Origin, size, the CSRF header on
   uploads, and the security headers with `CSP`); `check_csrf`, the app-wide dependency for
   urlencoded forms; the Jinja templates; `Indexer`, one thread that adds, removes and embeds
-  in order (`remove()` and `stop()` cut embedding at the next batch; uploads are streamed to
-  `uploads/` under random names); `setup_state()` for the first-run panel.
-- `ask_page.py` (Ask, polled job stages, History), `library_page.py` (upload, status, remove,
-  the PDF route), `settings_page.py` (model pickers with Test).
+  in order (`remove()` and `stop()` cut embedding at the next batch); `setup_state()` for the
+  first-run panel.
+- `ask_page.py` (Ask, polled job stages, History), `library_page.py` (upload, streamed to
+  `uploads/` under random names; status, remove, the PDF route), `settings_page.py` (model
+  pickers with Test).
 - `viewer_page.py`: `GET /source/{answer_id}/{n}`, the source viewer for one citation.
 - `templates/` (Jinja) and `static/`: `app.css`, the vendored `htmx.min.js` and the vendored
   PDF.js `pdf.min.mjs` and `pdf.worker.min.mjs`, whose version, source and SHA-256 are in
@@ -95,7 +96,8 @@ the self-test and the tests. `__init__.py` holds `__version__`.
 Packaging: `packaging/launch.py` is the zip's entry point (a double-click runs `serve`; on an
 error it waits for Enter), `packaging/manual-assistant.spec` the PyInstaller build, and
 `scripts/package.py` the one build script for CI, the release and a local build. Workflows:
-`.github/workflows/ci.yml` (lint, tests on Ubuntu and Windows, the `windows-zip` job) and
+`.github/workflows/ci.yml` (lint, tests on Ubuntu and Windows, the `windows-zip` job, and the
+keyword-recall check on the pinned ST documents) and
 `release.yml` (on a `v*` tag).
 
 The library opens `library.sqlite` through `Cache` (its `docs` table holds the chunks; vectors are
@@ -140,7 +142,8 @@ re-checking the archive integrity, the file hashes, the eval greps in `tests/tes
 the text-span count guard in `viewer.js` and the browser test.
 
 **The published eval numbers are a dated snapshot.** They were measured on 2026-12-11 with
-the models named beside them. The app does not recommend a model: the user picks one in
+the models named beside them. The app pre-selects qwen2.5:7b and qwen3-embedding:0.6b when
+they are installed and no choice has been made; the user chooses others, or "(none)", in
 Settings. Changing the prompt, chunking or ranking does not call for re-running the evals. The
 README says the numbers are a snapshot and lists what has changed since.
 

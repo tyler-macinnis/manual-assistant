@@ -14,6 +14,8 @@ conversion would change the bytes and so the PDF's SHA-256.
 
 ## Commands (PowerShell, from the main checkout, with its `.venv`)
 
+Save the script below as `make_format1_folder.py` in the checkout root, then:
+
 ```powershell
 git worktree add $env:TEMP\ma-format1 8f312ec
 $env:MANUAL_ASSISTANT_DATA = "$env:TEMP\ma-format1-unused"   # never the real data folder
