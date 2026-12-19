@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from jinja2 import StrictUndefined
 
-from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, OLLAMA_URL
+from manual_assistant.client import SERVER_URL
 from manual_assistant.library import LibraryError
 from manual_assistant.pdfgen import make_pdf
 from manual_assistant.web import bind_local, close, core, create_app
@@ -425,10 +425,11 @@ def test_setup_states_and_panel(tmp_path):
 
         client.down = True
         state = setup_state(lib)
-        assert (state.state, state.address) == ("down", OLLAMA_URL)
-        assert "is it running?" in state.error
+        assert (state.state, state.address) == ("down", SERVER_URL)
+        assert "is llama-server running?" in state.error
         html = render("_setup.html", setup=state)
         assert "You can still search" in html and "Check again" in html
+        assert "llama.cpp is not answering" in html and f'href="{core.README}"' in html
         assert '<form method="get">' in html and "hx-disable" in html
 
         client.down = False
@@ -445,16 +446,24 @@ def test_setup_states_and_panel(tmp_path):
         assert setup_state(lib).state == ""
         assert render("_setup.html", setup=setup_state(lib)).strip() == ""
 
+        # A model chosen under a name the server does not have: what a library moved from
+        # Ollama starts with.
+        lib.set_settings(chat_model="qwen2.5:7b")
+        state = setup_state(lib)
+        assert (state.state, state.missing, state.gone) == ("choose", [], ["qwen2.5:7b"])
+        html = render("_setup.html", setup=state)
+        assert "does not offer it: <code>qwen2.5:7b</code>" in html and "Not chosen" not in html
+        lib.set_settings(chat_model="alpha-chat")
+
         client.models = {}
         state = setup_state(lib)
         assert state.state == "no-models"
         html = render("_setup.html", setup=state)
-        assert f"ollama pull {DEFAULT_CHAT_MODEL}" in html
-        assert f"ollama pull {DEFAULT_EMBED_MODEL}" in html
+        assert "llama.cpp has no models" in html and f'href="{core.README}"' in html
         assert "Check again" in html
 
 
-def test_setup_panel_escapes_ollama_text(tmp_path):
+def test_setup_panel_escapes_llama_cpp_text(tmp_path):
     state = core.Setup("down", "http://x", "<script>alert(1)</script>")
     html = render("_setup.html", setup=state)
     assert "<script>" not in html and "&lt;script&gt;" in html

@@ -1,5 +1,5 @@
-"""The app sends nothing anywhere but the Ollama address and, for the update check, GitHub:
-no telemetry, no CDN. The pages and what they do contact only Ollama; the update check is one
+"""The app sends nothing anywhere but the llama.cpp address and, for the update check, GitHub:
+no telemetry, no CDN. The pages and what they do contact only llama.cpp; the update check is one
 GET of the latest release, and the installer is downloaded only when Update is pressed."""
 
 import time
@@ -7,7 +7,7 @@ import urllib.error
 import urllib.request
 
 from manual_assistant import updates
-from manual_assistant.client import OLLAMA_URL
+from manual_assistant.client import SERVER_URL
 from manual_assistant.pdfgen import make_pdf
 from manual_assistant.web import close, create_app
 
@@ -17,17 +17,17 @@ from .web import browser, make_app
 VOLTS = make_pdf([["1 Ratings", "The widget runs at up to 12 volts."]], outline=[("1 Ratings", 0)])
 
 
-def test_only_the_ollama_address_is_ever_contacted(tmp_path, monkeypatch):
+def test_only_the_llama_cpp_address_is_ever_contacted(tmp_path, monkeypatch):
     attempts = []
 
     def record(request, *args, **kwargs):
         attempts.append(getattr(request, "full_url", request))
-        raise urllib.error.URLError("refused by the test")  # as if Ollama were not running
+        raise urllib.error.URLError("refused by the test")  # as if llama.cpp were not running
 
     monkeypatch.setattr("manual_assistant.client._open", record)
     monkeypatch.setattr("manual_assistant.updates._open", record)
     monkeypatch.setattr(urllib.request, "urlopen", record)
-    app = create_app(tmp_path / "data")  # no client given: the real OllamaClient
+    app = create_app(tmp_path / "data")  # no client given: the real LlamaCppClient
     try:
         assert not app._native_telemetry.enabled()
         app.state.indexer.wait()
@@ -49,7 +49,7 @@ def test_only_the_ollama_address_is_ever_contacted(tmp_path, monkeypatch):
         assert c.get("/history").status_code == 200
 
         form = {"chat_model": "some-chat", "embed_model": "some-embed"}
-        form |= {"ollama_url": OLLAMA_URL, "context_tokens": "8192"}
+        form |= {"server_url": SERVER_URL}
         for kind in ("chat", "embed"):
             assert c.post("/settings/test", data={**form, "test": kind}).status_code == 200
         for path in ("/", "/settings"):  # Check again: a plain GET of the page
@@ -58,7 +58,7 @@ def test_only_the_ollama_address_is_ever_contacted(tmp_path, monkeypatch):
         close(app)
 
     assert attempts  # the recorder saw the requests, so nothing went around it
-    assert all(url.startswith(OLLAMA_URL + "/") for url in attempts), attempts
+    assert all(url.startswith(SERVER_URL + "/v1/") for url in attempts), attempts
 
 
 def test_the_update_check_contacts_only_github_and_only_when_asked(tmp_path, monkeypatch):

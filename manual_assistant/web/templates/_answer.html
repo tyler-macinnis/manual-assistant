@@ -1,5 +1,5 @@
 {# One answer, on Ask and in History. Needs `a` (library.Answer) and `names` (the documents in
-   the library now). Its text came from a PDF, the model or Ollama, so htmx ignores it all. #}
+   the library now). Its text came from a PDF, the model or llama.cpp, so htmx ignores it all. #}
 <article class="answer" hx-disable>
   <p class="question">{{ a.question }}</p>
   {% if a.note %}<p class="notice" role="note">{{ a.note|app }}</p>{% endif %}

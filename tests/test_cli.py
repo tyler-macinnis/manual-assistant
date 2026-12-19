@@ -94,7 +94,7 @@ def test_cli_ask_without_chat_model_exits_zero(pdf, capsys):
     run(capsys, "settings", "--chat-model", "fake-chat", client=client)
     client.down = True
     code, out = run(capsys, "ask", "How many volts?", client=client)
-    assert code == 0 and "Ollama" in out and CITATION in out
+    assert code == 0 and "llama.cpp" in out and CITATION in out
 
 
 def test_cli_models_and_settings(capsys):
@@ -114,9 +114,12 @@ def test_cli_models_and_settings(capsys):
 
     client.down = True
     code, out = run(capsys, "models", client=client)
-    assert code == 1 and "is it running?" in out
-    code, out = run(capsys, "settings", "--ollama-url", "file:///x", client=client)
-    assert code == 1 and "manual-assistant settings --ollama-url" in out
+    assert code == 1 and "is llama-server running?" in out
+    code, out = run(capsys, "settings", "--server-url", "file:///x", client=client)
+    assert code == 1 and "manual-assistant settings --server-url" in out
+    out = run(capsys, "settings", client=client)[1]
+    assert "llama.cpp: http://127.0.0.1:8080" in out
+    assert "Context: set when llama-server starts (-c 8192 or more)" in out
 
 
 def test_cli_search(pdf, capsys):

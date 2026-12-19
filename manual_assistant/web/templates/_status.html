@@ -1,5 +1,5 @@
 {# The polled status region: progress and refusals, never a form. Polls only while the
-   indexer is busy. Names and reasons come from filenames, PDFs and Ollama: untrusted. #}
+   indexer is busy. Names and reasons come from filenames, PDFs and llama.cpp: untrusted. #}
 {% set labels = {"queued": "Waiting", "reading": "Reading", "embedding": "Embedding"} %}
 <div id="status"{% if busy %} hx-get="/library/status" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
   <div hx-disable>

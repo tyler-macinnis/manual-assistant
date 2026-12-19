@@ -1,4 +1,4 @@
-"""What the app says when something goes wrong: Ollama stops mid-question, a chosen model has
+"""What the app says when something goes wrong: llama.cpp stops mid-question, a chosen model has
 been removed, the data folder cannot be written. Every message is worded for the app, never
 with a command to type."""
 
@@ -23,6 +23,9 @@ PASSAGE = "The widget runs at up to 12 volts."
 MANUAL = make_pdf([["1 Ratings", PASSAGE, "Caution: the case gets hot."]])
 OTHER = make_pdf([["2 Storage", "Store the widget somewhere dry."]])
 CHAT, EMBED = "my-chat:1b", "my-embed:2b"  # not the defaults
+NOT_FOUND = (
+    b'{"error": {"code": 400, "message": "model not found", "type": "invalid_request_error"}}'
+)
 
 
 def answered(app, question: str = "How many volts?") -> str:
@@ -31,36 +34,35 @@ def answered(app, question: str = "How many volts?") -> str:
     return html
 
 
-def test_ollama_stops_mid_question(tmp_path):
+def test_llama_cpp_stops_mid_question(tmp_path):
     fake = FakeClient()
     with make_app(tmp_path, fake) as app:
         app.state.lib.set_settings(chat_model="fake-chat", embed_model="fake-embed")
         add_doc(app, "m", MANUAL)
         fake.chat_fails = True  # the question's embedding works, the chat call does not
         html = answered(app)
-    assert "could not reach Ollama" in html and "These are the matching passages" in html
+    assert "could not reach llama.cpp" in html and "These are the matching passages" in html
     assert PASSAGE in html and "keyword and embedding search" in html
     assert "Test in Settings" in html and "manual-assistant" not in html
 
 
-def ollama(monkeypatch, installed: set[str]) -> None:
-    """The real OllamaClient talks to this: models in `installed` answer, any other gets the
-    404 Ollama sends for a model it does not have."""
+def llama_cpp(monkeypatch, installed: set[str]) -> None:
+    """The real LlamaCppClient talks to this: models in `installed` answer, any other gets
+    the error llama-server sends for a model it does not have."""
 
     def open_(request, timeout):
         path = urllib.parse.urlsplit(request.full_url).path
         body = json.loads(request.data) if request.data else {}
-        if path == "/api/tags":
-            reply = {"models": [{"name": name} for name in sorted(installed)]}
+        if path == "/v1/models":
+            reply = {"data": [{"id": name} for name in sorted(installed)]}
         elif body["model"] not in installed:
-            not_found = io.BytesIO(b'{"error":"model not found"}')
-            raise urllib.error.HTTPError(request.full_url, 404, "", None, not_found)
-        elif path == "/api/show":
-            reply = {"capabilities": ["embedding" if body["model"] == EMBED else "completion"]}
-        elif path == "/api/embed":
-            reply = {"embeddings": FakeClient().embed(body["model"], body["input"])}
-        else:  # /api/chat: nothing in the excerpts answers it
-            reply = {"message": {"content": json.dumps({"answer": "", "chunk_ids": []})}}
+            raise urllib.error.HTTPError(request.full_url, 400, "", None, io.BytesIO(NOT_FOUND))
+        elif path == "/v1/embeddings":
+            vectors = FakeClient().embed(body["model"], body["input"])
+            reply = {"data": [{"index": i, "embedding": v} for i, v in enumerate(vectors)]}
+        else:  # /v1/chat/completions: nothing in the excerpts answers it
+            content = json.dumps({"answer": "", "chunk_ids": []})
+            reply = {"choices": [{"message": {"content": content}}]}
         return io.BytesIO(json.dumps(reply).encode())
 
     monkeypatch.setattr(client, "_open", open_)
@@ -69,8 +71,8 @@ def ollama(monkeypatch, installed: set[str]) -> None:
 def removed(tmp_path, monkeypatch, model: str) -> tuple[str, str]:
     """Index with both models installed, remove one, then ask: the Ask and Settings pages."""
     installed = {CHAT, EMBED}
-    ollama(monkeypatch, installed)
-    app = create_app(tmp_path / "data")  # no client: the real OllamaClient
+    llama_cpp(monkeypatch, installed)
+    app = create_app(tmp_path / "data")  # no client: the real LlamaCppClient
     try:
         app.state.indexer.wait()
         app.state.lib.set_settings(chat_model=CHAT, embed_model=EMBED)
@@ -86,22 +88,20 @@ def removed(tmp_path, monkeypatch, model: str) -> tuple[str, str]:
 
 def test_chat_model_removed(tmp_path, monkeypatch):
     html, settings = removed(tmp_path, monkeypatch, CHAT)
-    assert f"model {CHAT} is not installed: ollama pull {CHAT}, or choose another in Settings" in (
-        html
-    )
+    assert "llama.cpp returned HTTP 400: model not found" in html
     assert "These are the matching passages" in html and PASSAGE in html
     assert "keyword and embedding search" in html and "manual-assistant" not in html
-    assert f"{CHAT} (not installed)" in settings
+    assert f"{CHAT} (not offered)" in settings
 
 
 def test_embedding_model_removed(tmp_path, monkeypatch):
     html, settings = removed(tmp_path, monkeypatch, EMBED)
     assert (
-        f"The embedding request failed (model {EMBED} is not installed: ollama pull {EMBED}, "
-        "or choose another in Settings), so search is by keyword only."
+        "The embedding request failed (llama.cpp returned HTTP 400: model not found), so "
+        "search is by keyword only."
     ) in html
     assert PASSAGE in html and "keyword search only" in html
-    assert f"{EMBED} (not installed)" in settings
+    assert f"{EMBED} (not offered)" in settings
 
 
 def test_upload_to_a_read_only_folder_is_refused_not_an_error(tmp_path, monkeypatch):
@@ -143,8 +143,8 @@ def test_no_library_message_names_a_command_in_the_app():
 
 
 def test_for_app_rewrites_into_plain_text():
-    assert for_app("Check Ollama, then ask again (manual-assistant models --test).") == (
-        "Check Ollama, then ask again (Test in Settings)."
+    assert for_app("Check llama.cpp, then ask again (manual-assistant models --test).") == (
+        "Check llama.cpp, then ask again (Test in Settings)."
     )
     hostile = "instead: manual-assistant remove <b>x</b>, then add it again."
     assert for_app(hostile) == "instead: remove <b>x</b> on the Library page, then add it again."
@@ -163,7 +163,7 @@ def test_pages_name_no_command(tmp_path):
         asked = answered(app)
         c = browser(app)
         library = c.get("/library").text
-        settings = c.post("/settings", data={"ollama_url": "ftp://x", "context_tokens": "1"}).text
+        settings = c.post("/settings", data={"server_url": "ftp://x"}).text
     assert "still being indexed: other" in asked and "Test in Settings" in asked
     assert "remove m on the Library page" in library and "use Try again" in library
     assert "for example: http://" in settings
@@ -172,7 +172,7 @@ def test_pages_name_no_command(tmp_path):
 
 
 def test_the_wording_filter_stays_fast_on_hostile_text():
-    # for_app runs on untrusted text (Ollama errors, stored history); a regex that is
+    # for_app runs on untrusted text (llama.cpp errors, stored history); a regex that is
     # quadratic on it would let one reply stall every page that shows it.
     hostile = "manual-assistant remove x" * 40_000  # 1 MB
     started = time.perf_counter()

@@ -6,8 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A local question-answering app over technical PDFs. It answers only from the loaded
 documents, cites document and page, and declines when the documents do not cover the question.
-Models run through a local Ollama server. It ships as a Windows installer (Inno Setup) around a
-PyInstaller one-file exe, which is also published bare, and installs with pipx or uv. The
+Models run through a local llama.cpp server (`llama-server`). It ships as a Windows installer
+(Inno Setup) around a PyInstaller one-file exe, which is also published bare, and installs with pipx or uv. The
 installed copy updates itself from GitHub Releases. The README is for users and stays short (install, models, use, data,
 limits); `docs/DEVELOPMENT.md` holds how it works and the published eval numbers; `CHANGELOG.md` lists what each version changed and `SECURITY.md` the
 threat model.
@@ -19,7 +19,7 @@ Development is on Windows (PowerShell); the virtual environment is `.venv`.
 ```powershell
 pip install -e ".[dev,bundle]"        # deps, the manual-assistant command, and PyInstaller
 
-pytest                                # needs no network, no Ollama, no ST files
+pytest                                # needs no network, no model server, no ST files
 pytest tests/test_index.py::test_plural_matches_singular
 pytest -k notice
 
@@ -31,7 +31,8 @@ manual-assistant add FILE.pdf ...     # also: list, remove NAME, search QUERY, m
 manual-assistant ask "question"
 manual-assistant settings --max-pages N   # pages read per PDF; 0 = no limit (the default)
 python scripts/benchmark.py           # times 2,000 pages in a temp folder; no model server
-manual-assistant settings --chat-model qwen2.5:7b   # "none" unsets a model
+manual-assistant settings --chat-model qwen2.5-7b   # "none" unsets a model
+manual-assistant settings --server-url URL          # where llama-server answers
 manual-assistant settings --update-check off        # no update check at start
 manual-assistant selftest             # the app from upload to cited answer, stand-in model
 manual-assistant --version
@@ -41,8 +42,8 @@ python scripts/package.py             # Windows only: exe, frozen self-test, ins
 
 python scripts/fetch_docs.py          # download the two pinned ST PDFs into data/docs/
 python evals/run_evals.py keyword-check          # no model needed; the check CI runs
-python evals/run_evals.py retrieval              # needs Ollama and the embedding models
-python evals/run_evals.py chat --model qwen2.5:7b
+python evals/run_evals.py retrieval              # needs llama-server and the embedding models
+python evals/run_evals.py chat --model qwen2.5-7b
 python evals/run_evals.py report                 # rewrites evals/results.md and comparison.md
 ```
 
@@ -60,7 +61,10 @@ One pipeline, five modules in `manual_assistant/`:
    vectors per PDF and embedding model.
 3. `answer.py`: `ask()` retrieves, prompts the chat model for JSON, and validates that every
    cited chunk id was actually retrieved. One retry, then the fixed `NOT_FOUND` answer.
-4. `client.py`: the `LLMClient` protocol and `OllamaClient` (standard library `urllib` only).
+4. `client.py`: the `LLMClient` protocol and `LlamaCppClient`, which speaks the OpenAI API
+   that `llama-server` serves (standard library `urllib` only). A request cannot set the
+   context size or turn thinking off: both are the server's (`models.ini`). `capabilities`
+   reads `--embeddings` from the arguments `llama-server` lists for each model.
 5. `library.py`: `Library` owns the per-user data folder (`%LOCALAPPDATA%\manual-assistant` on
    Windows): `library.sqlite` with `PRAGMA user_version` migrations, the PDFs stored by
    SHA-256, the settings and the question history. `add` reads a PDF; `process()` is the only
@@ -115,7 +119,7 @@ Python 3.12 and the keyword-recall check on the pinned ST documents; `windows` r
 The library opens `library.sqlite` through `Cache` (its `docs` table holds the chunks; vectors are
 in `chunk_vectors`). The evals use `Cache` and `build_index` on their own file, `data/index.sqlite`.
 
-Tests never touch Ollama: `tests/fakes.py` is a deterministic `LLMClient`, and
+Tests never touch a model server: `tests/fakes.py` is a deterministic `LLMClient`, and
 `manual_assistant/pdfgen.py` builds small PDFs in memory. `tests/conftest.py` points every test at a
 temporary data folder and blocks network calls. `tests/web.py` runs the app on such a folder with
 that fake, through FastAPI's `TestClient`. `tests/test_web_browser.py` runs the viewer in
@@ -135,7 +139,7 @@ covers every new path: streaming, partial output and API responses carry model t
 - In the prompt: chunk text and titles go through `_defuse` so a document cannot close its own
   `<excerpt>` tag.
 - On screen: Jinja autoescape stays on, with no `|safe`, `Markup` or `{% autoescape %}`
-  anywhere. Every element that holds text from a PDF, the model or Ollama (answers, document
+  anywhere. Every element that holds text from a PDF, the model or llama.cpp (answers, document
   names, warnings, errors, refusals, model names) sits inside an `hx-disable` container, so
   htmx ignores any attribute in it; a polled element carries `hx-get` itself and wraps its
   content in an `hx-disable` child. `tests/test_web_hostile.py` fails if one loses either.
@@ -154,10 +158,12 @@ re-checking the archive integrity, the file hashes, the eval greps in `tests/tes
 the text-span count guard in `viewer.js` and the browser test.
 
 **The published eval numbers are a dated snapshot.** They were measured on 2026-12-11 with
-the models named beside them. The app pre-selects qwen2.5:7b and qwen3-embedding:0.6b when
-they are installed and no choice has been made; the user chooses others, or "(none)", in
-Settings. Changing the prompt, chunking or ranking does not call for re-running the evals. 
-`docs/DEVELOPMENT.md` says the numbers are a snapshot and lists what has changed since.
+the models named beside them, through Ollama (its builds qwen2.5:7b and qwen3-embedding:0.6b);
+the app now talks to llama.cpp. The app pre-selects the models named qwen2.5-7b and
+qwen3-embedding-0.6b when llama.cpp offers them and no choice has been made; the user chooses
+others, or "(none)", in Settings. Changing the prompt, chunking or ranking does not call for
+re-running the evals. `docs/DEVELOPMENT.md` says the numbers are a snapshot and lists what has
+changed since.
 
 **Eval discipline.** Questions are split into a tuning set and a held-out set. Nothing may be tuned
 on held-out questions. If a held-out result drives a change, say so in `docs/DEVELOPMENT.md`, as it already
@@ -216,7 +222,7 @@ extra. Playwright is dev-only: it runs the browser test.
 `bind_local()` and has no host option. A page on any site can still send requests to it, so `Guard`
 refuses a Host that is not `127.0.0.1` or `localhost` and a POST whose Origin is not the app, and
 every POST carries the process's CSRF token (a hidden field, or the header htmx sends). The app
-makes no outbound request except to the Ollama address in Settings and, from `updates.py` alone,
+makes no outbound request except to the llama.cpp address in Settings and, from `updates.py` alone,
 to GitHub for the update check and the installer; `tests/test_web_outbound.py` checks it.
 Nothing the app starts listens beyond 127.0.0.1.
 

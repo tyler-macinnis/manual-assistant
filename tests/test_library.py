@@ -11,7 +11,12 @@ import pytest
 
 from manual_assistant import library
 from manual_assistant.answer import NOT_FOUND, excerpt
-from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, OllamaClient
+from manual_assistant.client import (
+    DEFAULT_CHAT_MODEL,
+    DEFAULT_EMBED_MODEL,
+    SERVER_URL,
+    LlamaCppClient,
+)
 from manual_assistant.index import Cache
 from manual_assistant.ingest import Chunk
 from manual_assistant.library import (
@@ -339,7 +344,7 @@ def test_pickers_use_reported_capabilities(tmp_path):
     )
     fake.down = True
     models = lib.models()
-    assert models.chat == models.embed == [] and "could not reach Ollama" in models.error
+    assert models.chat == models.embed == [] and "could not reach llama.cpp" in models.error
 
 
 def test_test_action(tmp_path):
@@ -350,7 +355,7 @@ def test_test_action(tmp_path):
     assert lib.test_model("embed", "other-embed").ok and fake.embed_calls[-1] == ["test"]
     fake.down = True
     down = lib.test_model("embed")
-    assert not down.ok and "could not reach Ollama" in down.error
+    assert not down.ok and "could not reach llama.cpp" in down.error
     lib.set_settings(chat_model="")
     unset = lib.test_model("chat")
     assert not unset.ok and "manual-assistant settings --chat-model" in unset.error
@@ -436,7 +441,7 @@ def test_no_chat_model_returns_passages(tmp_path):
     assert fake.chat_calls == [] and answer.id and [h.id for h in lib.history()] == [answer.id]
 
 
-def test_ollama_down_returns_passages(tmp_path):
+def test_llama_cpp_down_returns_passages(tmp_path):
     fake = FakeClient()
     lib = open_library(tmp_path, fake)
     lib.add(VOLTS, "widget.pdf")
@@ -444,8 +449,10 @@ def test_ollama_down_returns_passages(tmp_path):
     fake.down = True
     answer = lib.ask("How many volts?")
     assert answer.answer == "" and answer.retrieved and answer.mode == "keyword"
-    assert "could not reach Ollama" in answer.message
-    assert answer.message.endswith("Check Ollama, then ask again (manual-assistant models --test).")
+    assert "could not reach llama.cpp" in answer.message
+    assert answer.message.endswith(
+        "Check llama.cpp, then ask again (manual-assistant models --test)."
+    )
     assert "embedding request failed" in answer.note
 
 
@@ -469,22 +476,41 @@ def test_bad_citations_twice_is_not_found(tmp_path):
 
 def test_settings_roundtrip_and_validation(tmp_path):
     lib = Library(tmp_path, FakeClient())
-    settings = lib.set_settings(
-        chat_model="fake-chat", ollama_url="http://box:11434", context_tokens=4096
-    )
-    assert settings == Settings("fake-chat", "", "http://box:11434", 4096)
-    for bad in ({"ollama_url": "file:///x"}, {"context_tokens": 0}):
-        with pytest.raises(LibraryError, match="manual-assistant settings"):
-            lib.set_settings(chat_model="other", **bad)
+    assert lib.settings().server_url == SERVER_URL
+    settings = lib.set_settings(chat_model="fake-chat", server_url="http://box:8080")
+    assert settings == Settings("fake-chat", "", "http://box:8080")
+    with pytest.raises(LibraryError, match="manual-assistant settings --server-url"):
+        lib.set_settings(chat_model="other", server_url="file:///x")
     lib.close()
     assert Library(tmp_path, FakeClient()).settings() == settings
 
-    # Without an injected client, each call uses the stored address and context size.
+    # Without an injected client, each call uses the stored address.
     plain = Library(tmp_path)
     plain.set_settings(embed_model="")
     client = plain._client()
-    assert isinstance(client, OllamaClient)
-    assert (client.base_url, client.context_tokens) == ("http://box:11434", 4096)
+    assert isinstance(client, LlamaCppClient) and client.base_url == "http://box:8080"
+
+
+def test_a_library_that_used_ollama_now_asks_llama_cpp(tmp_path):
+    # What 0.4.0 stored. Ollama's address is not llama.cpp's, so it is not carried over;
+    # the chosen models are, so vectors stored under the embedding model's name are kept.
+    lib = Library(tmp_path, FakeClient())
+    for key, value in (
+        ("ollama_url", "http://box:11434"),
+        ("context_tokens", "4096"),
+        ("chat_model", "fake-chat"),
+        ("embed_model", "fake-embed"),
+    ):
+        lib._put(key, value)
+    lib.add(VOLTS, "widget.pdf")
+    lib.process()
+    lib.close()
+
+    lib = Library(tmp_path)
+    client = lib._client()
+    assert isinstance(client, LlamaCppClient) and client.base_url == SERVER_URL
+    assert (lib._get("chat_model"), lib._get("embed_model")) == ("fake-chat", "fake-embed")
+    assert [(d.name, d.status, d.embedded) for d in lib.documents()] == [("widget", "ready", True)]
 
 
 def test_adding_again_restores_a_lost_stored_copy(tmp_path):

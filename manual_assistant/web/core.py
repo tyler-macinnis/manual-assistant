@@ -23,7 +23,7 @@ from starlette.responses import PlainTextResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .. import __version__, updates
-from ..client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL
+from ..client import CONTEXT_TOKENS
 from ..ingest import doc_name
 from ..library import Library
 
@@ -53,6 +53,8 @@ SECURITY_HEADERS = {
 }
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 RELOAD = "Reload this page."
+# The setup steps: a link for the user to follow; the app itself never requests it.
+README = f"https://github.com/{updates.REPO}#set-up-the-models"
 STOP_WAIT = 10.0  # seconds stop() waits for the indexer thread
 
 # The Windows registry can map .js to text/plain, and nosniff would then block htmx.
@@ -66,8 +68,8 @@ templates = Jinja2Templates(
     )
 )
 templates.env.globals.update(
-    DEFAULT_CHAT_MODEL=DEFAULT_CHAT_MODEL,
-    DEFAULT_EMBED_MODEL=DEFAULT_EMBED_MODEL,
+    CONTEXT_TOKENS=CONTEXT_TOKENS,
+    README=README,
     VERSION=__version__,
     RELEASES=updates.RELEASES,
     update_kind=lambda: updates.kind(),  # looked up at each call, so a test can replace it
@@ -333,22 +335,27 @@ class Indexer:
 class Setup:
     state: str  # "" (nothing to set up) | "down" | "no-models" | "choose"
     address: str
-    error: str = ""  # from Ollama: untrusted
-    installed: list[str] = field(default_factory=list)  # from Ollama: untrusted
+    error: str = ""  # from llama.cpp: untrusted
+    installed: list[str] = field(default_factory=list)  # from llama.cpp: untrusted
     missing: list[str] = field(default_factory=list)  # "chat", "embedding"
+    gone: list[str] = field(default_factory=list)  # chosen models the server does not offer
 
 
 def setup_state(lib: Library) -> Setup:
-    """What the first-run panel says: Ollama down, no models, or a model not chosen."""
+    """What the first-run panel says: llama.cpp down, no models, or a model not chosen."""
     found, settings = lib.models(), lib.settings()
     if found.error:
-        return Setup("down", settings.ollama_url, found.error)
+        return Setup("down", settings.server_url, found.error)
     installed = list(dict.fromkeys(found.chat + found.embed))
     if not installed:
-        return Setup("no-models", settings.ollama_url)
+        return Setup("no-models", settings.server_url)
     missing = [
         kind
         for kind, model in (("chat", settings.chat_model), ("embedding", settings.embed_model))
         if not model
     ]
-    return Setup("choose" if missing else "", settings.ollama_url, "", installed, missing)
+    # Every library that used Ollama starts here: llama.cpp knows its models by other names.
+    chosen = dict.fromkeys(m for m in (settings.chat_model, settings.embed_model) if m)
+    gone = [model for model in chosen if model not in installed]
+    state = "choose" if missing or gone else ""
+    return Setup(state, settings.server_url, "", installed, missing, gone)

@@ -1,4 +1,4 @@
-"""Hostile text from a PDF, the model or Ollama, on every page: escaped, never run, never
+"""Hostile text from a PDF, the model or llama.cpp, on every page: escaped, never run, never
 fetched, and inside hx-disable so htmx ignores it."""
 
 import hashlib
@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 import pytest
 
 from manual_assistant import updates
-from manual_assistant.client import OLLAMA_URL, AIError
+from manual_assistant.client import SERVER_URL, AIError
 from manual_assistant.ingest import doc_name
 from manual_assistant.pdfgen import make_pdf
 from manual_assistant.web import core
@@ -55,7 +55,8 @@ VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "met
 
 class Hostile(FakeClient):
     """Models with hostile names. With fail set, every call fails with hostile text, as an
-    Ollama error can carry any text. Embedding waits for gate, so the indexer can be held busy."""
+    llama.cpp error can carry any text. Embedding waits for gate, so the indexer can be held
+    busy."""
 
     def __init__(self, fail: bool) -> None:
         reply = json.dumps({"answer": ANSWER, "chunk_ids": [f"{NAME}:0"]})
@@ -126,7 +127,7 @@ def visit(tmp_path, client: Hostile) -> tuple[dict, str]:
         amps = make_pdf([["Page two is about amps."]])
         parts = [("files", ("amps.pdf", amps, "application/pdf"))]
         c.post("/library/upload", files=[*parts, ("files", (FILENAME, b"<html>", "text/html"))])
-        # A refusal reason can carry a PDF's or Ollama's text; none of today's does.
+        # A refusal reason can carry a PDF's or llama.cpp's text; none of today's does.
         app.state.indexer.refused.append((REFUSED, REFUSED))
         try:
             assert app.state.indexer.busy
@@ -134,7 +135,7 @@ def visit(tmp_path, client: Hostile) -> tuple[dict, str]:
             ids = {"job": job_id, "answer": job.answer.id}
             seen = {path: c.get(path.format(**ids)) for path in pages}
             form = {"test": "chat", "chat_model": CHAT, "embed_model": EMBED}
-            form |= {"ollama_url": OLLAMA_URL, "context_tokens": "8192"}
+            form |= {"server_url": SERVER_URL}
             seen[TEST] = c.post("/settings/test", data=form)
         finally:
             client.gate.set()
@@ -147,7 +148,7 @@ def visit(tmp_path, client: Hostile) -> tuple[dict, str]:
         (False, ["Ratings " + HOSTILE, CAUTION, ANSWER, QUESTION, CHAT, EMBED, REFUSED, UPDATE]),
         (True, ["Ratings " + HOSTILE, CAUTION, ERROR, QUESTION, CHAT, EMBED, REFUSED, UPDATE]),
     ],
-    ids=["answered", "ollama-fails"],
+    ids=["answered", "llama-cpp-fails"],
 )
 def test_hostile_text_is_escaped_and_inert_on_every_page(tmp_path, monkeypatch, fail, placed):
     monkeypatch.setattr(updates, "kind", lambda: "installed")  # so the notice has its form

@@ -24,7 +24,7 @@ SURE_HITS = 2  # each search's top hits always reach the answer step
 RRF_K = 60  # the constant from the reciprocal rank fusion paper
 BM25_K1, BM25_B = 1.5, 0.75
 IDENTIFIER_BOOST = 2.0  # weight of a part number, pin or peripheral name in the query
-# Chunks per Ollama request and per saved batch: a kill loses at most one batch.
+# Chunks per embedding request and per saved batch: a kill loses at most one batch.
 EMBED_BATCH = 16
 
 TOKEN = re.compile(r"[a-z0-9]+")
@@ -55,7 +55,8 @@ PREFIXES = {
 
 
 def prefixes(model: str) -> tuple[str, str]:
-    return next((p for name, p in PREFIXES.items() if model.startswith(name)), ("", ""))
+    # Anywhere in the name, in any case: a llama.cpp model is named by whoever set it up.
+    return next((p for name, p in PREFIXES.items() if name in model.lower()), ("", ""))
 
 
 def tokenize(text: str) -> list[str]:

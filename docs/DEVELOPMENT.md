@@ -35,8 +35,9 @@ manual-assistant list                        # the documents and the data folder
 manual-assistant remove ES0182
 manual-assistant search "I2C busy flag" -k 5
 manual-assistant ask "Why does my I2C bus stay busy after a reset?"
-manual-assistant models --test               # installed models; --test tries the chosen ones
-manual-assistant settings --chat-model qwen2.5:7b --embed-model qwen3-embedding:0.6b
+manual-assistant models --test               # llama.cpp's models; --test tries the chosen ones
+manual-assistant settings --chat-model qwen2.5-7b --embed-model qwen3-embedding-0.6b
+manual-assistant settings --server-url http://127.0.0.1:8080   # where llama-server answers
 manual-assistant settings --max-pages 400    # 0 = no limit; "none" unsets a model
 manual-assistant selftest
 manual-assistant --version
@@ -98,13 +99,13 @@ flowchart TD
     pdfs([PDFs]) --> ingest["Ingestion (pypdf, pdfplumber for tables)<br/>chunks with document, page and section title"]
     ingest --> cache[("Library, in SQLite<br/>chunks by file SHA-256, vectors by embedding model")]
     cache --> kw["Keyword search: BM25<br/>part numbers, pins and peripherals boosted"]
-    cache --> emb["Embedding search<br/>Ollama /api/embed"]
+    cache --> emb["Embedding search<br/>llama.cpp /v1/embeddings"]
     question([Question]) --> kw
     question --> emb
     kw --> fuse["Reciprocal rank fusion<br/>each search's top 2 always kept"]
     emb --> fuse
     fuse --> top["Top 5 chunks"]
-    top --> chat["Chat model (Ollama /api/chat)<br/>answers only from the chunks,<br/>treats them as data, never as instructions"]
+    top --> chat["Chat model (llama.cpp /v1/chat/completions)<br/>answers only from the chunks,<br/>treats them as data, never as instructions"]
     chat --> reply["JSON reply: answer + chunk_ids"]
     reply --> valid{"Every cited id is one<br/>of the retrieved chunks?"}
     valid -- "no: one retry" --> chat
@@ -118,7 +119,7 @@ flowchart TD
 | Ingestion: outline, then heading-like lines, then overlapping chunks; tables read with pdfplumber; scans refused | [manual_assistant/ingest.py](../manual_assistant/ingest.py) |
 | Hybrid retrieval (BM25 in Python, embedding search in numpy) | [manual_assistant/index.py](../manual_assistant/index.py) |
 | Answering, citation validation, notices | [manual_assistant/answer.py](../manual_assistant/answer.py) |
-| `LLMClient` protocol and the Ollama client (standard library only) | [manual_assistant/client.py](../manual_assistant/client.py) |
+| `LLMClient` protocol and the llama.cpp client (standard library only) | [manual_assistant/client.py](../manual_assistant/client.py) |
 | The library: data folder, stored PDFs, settings, history, backups | [manual_assistant/library.py](../manual_assistant/library.py) |
 | The app (FastAPI, Jinja templates, vendored htmx and PDF.js) / command line | [manual_assistant/web/](../manual_assistant/web/) / [manual_assistant/\_\_main\_\_.py](../manual_assistant/__main__.py) |
 | The update check and the installer's download / the notice and the Update button | [manual_assistant/updates.py](../manual_assistant/updates.py) / [manual_assistant/web/update_page.py](../manual_assistant/web/update_page.py) |
@@ -179,8 +180,14 @@ answer.
 
 ### What has changed since the snapshot
 
-- You pick the models; the app only pre-selects qwen2.5:7b and qwen3-embedding:0.6b when they
-  are installed. The numbers say nothing about a model that is not named here.
+- The app talks to llama.cpp's `llama-server`, through its OpenAI API, and no longer to
+  Ollama. The numbers were measured through Ollama, with its builds `qwen2.5:7b` and
+  `qwen3-embedding:0.6b`, and were not re-measured. With llama.cpp the server, not the app,
+  sets the context size and whether a model thinks, and a passage longer than the embedding
+  model's context is refused where Ollama cut it short.
+- You pick the models; the app only pre-selects the ones named `qwen2.5-7b` and
+  `qwen3-embedding-0.6b` when llama.cpp offers them (the README sets them up under those
+  names). The numbers say nothing about a model that is not named here.
 - The command line keeps a per-user library that starts empty, and stores the PDFs and the
   history of questions in it.
 - The source viewer (PDF.js 6.5.438, vendored and served by the app) shows a citation's page.
@@ -197,7 +204,7 @@ answer.
   re-measured. Keyword recall@5 is now 32/37 (was 31/37). An existing library re-reads and
   re-embeds every document once, in the background, each hidden from search until done.
 - It is an installable app: a Windows zip and a pipx or uv install, with a self-test, a backup
-  of the library before an upgrade changes its format, and clearer messages when Ollama stops,
+  of the library before an upgrade changes its format, and clearer messages when the model server stops,
   a model is removed or the data folder is read-only. Answering is unchanged.
 - The prompt, chunking and ranking have not been re-measured since, and the evals are not
   re-run when they change. Use `evals/run_evals.py` to compare models yourself.
@@ -240,11 +247,12 @@ Read honestly:
   [evals/make_fixture.py](../evals/make_fixture.py). That is not a
   security guarantee.
 
-Reproduce, from a clone with the pinned documents fetched:
+To compare models yourself, from a clone with the pinned documents fetched and `llama-server`
+running; the names are the ones your `models.ini` gives the models:
 
 ```powershell
-python evals/run_evals.py retrieval
-python evals/run_evals.py chat --model qwen2.5:7b
+python evals/run_evals.py retrieval --embed-models qwen3-embedding-0.6b
+python evals/run_evals.py chat --model qwen2.5-7b
 python evals/run_evals.py report
 ```
 
@@ -258,7 +266,7 @@ ruff format .
 ```
 
 The tests use a fake model client and PDFs generated in the tests, so they need no network,
-no Ollama and no ST files. Each test uses a temporary data folder and cannot reach a model
+no model server and no ST files. Each test uses a temporary data folder and cannot reach a model
 server. `tests/test_web_browser.py` opens the source viewer in a real Chromium; it needs a
 one-time `python -m playwright install chromium` and is skipped, with that command as the
 reason, when Chromium is missing.

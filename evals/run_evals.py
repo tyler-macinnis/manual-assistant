@@ -25,7 +25,7 @@ from manual_assistant.answer import NOT_FOUND, RATINGS_NOTICE, ask  # noqa: E402
 from manual_assistant.client import (  # noqa: E402
     DEFAULT_CHAT_MODEL,
     DEFAULT_EMBED_MODEL,
-    OllamaClient,
+    LlamaCppClient,
 )
 from manual_assistant.index import TOP_K, Cache, build_index  # noqa: E402
 
@@ -97,7 +97,7 @@ def recall(index, questions: list[dict], mode: str) -> tuple[int, list[str]]:
 def run_retrieval(models: list[str], tune_only: bool = False) -> None:
     cache = Cache(ROOT / "data" / "index.sqlite")
     docs = load_docs(cache)
-    client = OllamaClient()
+    client = LlamaCppClient()
     path = RUNS / "retrieval.json"
     rows = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     answerable = [q for q in load_questions() if q["expect"]]
@@ -123,7 +123,7 @@ def run_retrieval(models: list[str], tune_only: bool = False) -> None:
 
 def run_chat(model: str, embed_model: str) -> None:
     cache = Cache(ROOT / "data" / "index.sqlite")
-    client = OllamaClient()
+    client = LlamaCppClient()
     index = build_index(load_docs(cache), cache, client, embed_model, progress)
     client.chat(model, [{"role": "user", "content": "Say OK."}])  # load it before timing
     records = []
