@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0
+## 0.2.0 - 2026-12-18
 
 - You choose the chat and embedding models from those your Ollama has; the app only
   pre-selects qwen2.5:7b and qwen3-embedding:0.6b when they are installed. Without a chat

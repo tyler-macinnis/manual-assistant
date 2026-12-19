@@ -10,7 +10,7 @@ from typing import Any, Protocol
 # Not "localhost": Windows tries ::1 first, and since Ollama listens on IPv4 only, every
 # request would wait about a second for that refusal.
 OLLAMA_URL = "http://127.0.0.1:11434"
-# Chosen by the evals on the tuning split (see "Models" in the README): the library
+# Chosen by the evals on the tuning split (docs/DEVELOPMENT.md, "Models and evals"). The library
 # pre-selects each when it is installed and no choice has been made; the user picks others.
 DEFAULT_EMBED_MODEL = "qwen3-embedding:0.6b"
 DEFAULT_CHAT_MODEL = "qwen2.5:7b"

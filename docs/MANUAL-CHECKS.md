@@ -10,7 +10,7 @@ account if there is no spare PC. This check uses the real data folder of that ac
 `%LOCALAPPDATA%\manual-assistant`, so do not run it on your own account.
 
 1. Download the zip: the `windows-zip` artifact of any CI run (Actions, the run,
-   Artifacts), or `manual-assistant-0.2.0-windows.zip` from Releases once v0.2.0 exists.
+   Artifacts), or `manual-assistant-0.2.0-windows.zip` from Releases.
    Right-click it, **Extract All**. Pass: one folder holding `manual-assistant.exe`,
    `_internal` and `LICENSE.txt`.
 2. Double-click `manual-assistant.exe`. At SmartScreen click **More info**, then **Run
@@ -33,7 +33,7 @@ account if there is no spare PC. This check uses the real data folder of that ac
    still there, and the console still shows the version (a build of the same version is fine).
 7. Close the app and delete its folder. Pass: `%LOCALAPPDATA%\manual-assistant` is still there,
    with `library.sqlite` and `pdfs`. Delete it to finish.
-8. Once the v0.2.0 tag exists, on a machine with Python 3.12 or newer:
+8. On a machine with Python 3.12 or newer:
    `pipx install git+https://github.com/tyler-macinnis/manual-assistant@v0.2.0` (and, with uv,
    `uv tool install` with the same address), then `manual-assistant selftest` and
    `manual-assistant --version`. Pass: "Self-test passed" and `manual-assistant 0.2.0`.
