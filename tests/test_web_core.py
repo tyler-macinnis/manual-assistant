@@ -31,6 +31,7 @@ SCAN = make_pdf([[]])
 
 def render(template: str, **context) -> str:
     request = SimpleNamespace(url=SimpleNamespace(path="/library"))
+    context = {"update": SimpleNamespace(release=None)} | context  # no newer version found
     return templates.env.get_template(template).render(request=request, csrf="TOKEN", **context)
 
 

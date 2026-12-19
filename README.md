@@ -14,13 +14,17 @@ unless you point it at an Ollama on another one.
 
 **Windows:** open the
 [latest release](https://github.com/tyler-macinnis/manual-assistant/releases/latest), download
-`manual-assistant-<version>.exe` under **Assets** and double-click it. The app opens in your
-browser. There is no installer and no admin rights are needed.
+`manual-assistant-Setup-<version>.exe` under **Assets** and run it. It installs the app for
+your user, with no admin rights, and adds **Manual assistant** to the Start menu. The app
+opens in your browser.
 
-The exe is not code-signed, so Windows warns about it: on "Windows protected your PC", click
-**More info**, then **Run anyway**. If Smart App Control blocks it, use the install below.
+The installer is not code-signed, so Windows warns about it: on "Windows protected your PC",
+click **More info**, then **Run anyway**. If Smart App Control blocks it, use the install below.
 
 A console window stays open while the app runs; close it to stop the app.
+
+To run the app without installing it, download `manual-assistant-<version>.exe` instead and
+double-click it. That copy does not update itself.
 
 **macOS, Linux, or Windows with Python 3.12 or newer:**
 
@@ -68,15 +72,21 @@ Your documents, settings and history are kept in one folder:
 | macOS | `~/Library/Application Support/manual-assistant` |
 | Linux | `~/.local/share/manual-assistant` |
 
-- **Upgrade:** close the app, download the new exe, start it, and delete the old one
-  (with pipx: `pipx reinstall manual-assistant`). Your library stays. Before an upgrade changes
-  the library's format, a copy is saved in `backups` in that folder.
-- **Uninstall:** delete the exe (or `pipx uninstall manual-assistant`). Delete the data
-  folder too to remove your library.
+- **Update:** when a newer version is out, a notice appears at the top of every page. In the
+  installed app, press **Update now**: it downloads the new installer from GitHub, checks it,
+  installs it and starts the app again. With the single exe, download the new one; with pipx,
+  `pipx reinstall manual-assistant`. Your library stays. Before an update changes the
+  library's format, a copy is saved in `backups` in that folder.
+- **The update check** asks GitHub for the latest release each time the app starts. It sends
+  nothing about your documents or questions. Turn it off in **Settings**.
+- **Uninstall:** in Windows Settings, **Apps**, **Installed apps**, **Manual assistant**,
+  **Uninstall** (or delete the single exe, or `pipx uninstall manual-assistant`). Delete the
+  data folder too to remove your library.
 
 ## Command line
 
-The same commands work with the exe from a terminal (`.\manual-assistant-<version>.exe ask ...`):
+The same commands work with the exe from a terminal (`.\manual-assistant-<version>.exe ask ...`;
+the installed one is `%LOCALAPPDATA%\Programs\Manual assistant\manual-assistant.exe`):
 
 ```powershell
 manual-assistant add manual.pdf
@@ -92,7 +102,7 @@ manual-assistant --help
   read as loose text, so that is where wrong answers are most likely.
 - Revision-history and contents pages are not indexed.
 - The library is held in memory and is sized for a few thousand pages.
-- The Windows exe is not code-signed.
+- The Windows installer and exe are not code-signed.
 
 How the app works, how its models were evaluated, and how to build it:
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Security: [SECURITY.md](SECURITY.md). Changes:

@@ -23,7 +23,7 @@ from starlette.types import ASGIApp
 from .. import __version__
 from ..client import LLMClient
 from ..library import ORPHAN_AGE, Library, LibraryError
-from . import ask_page, library_page, settings_page, viewer_page
+from . import ask_page, library_page, settings_page, update_page, viewer_page
 from .core import HERE, STOP_WAIT, Guard, Indexer, check_csrf
 
 PORT = 8765
@@ -61,8 +61,9 @@ def create_app(data: str | Path | None = None, client: LLMClient | None = None) 
             with contextlib.suppress(PermissionError):
                 file.unlink(missing_ok=True)
     app.state.jobs = {}
+    app.state.updates = update_page.Updater(lib.data)  # checks nothing until serve() asks
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
-    for page in (ask_page, library_page, settings_page, viewer_page):
+    for page in (ask_page, library_page, settings_page, update_page, viewer_page):
         app.include_router(page.router)
 
     @app.exception_handler(HTTPException)
@@ -161,9 +162,14 @@ def serve(
         )
         if browser:
             webbrowser.open(url)
+        server = uvicorn.Server(_config(app, port))
+        # An update ends the server as Ctrl+C does, so the installer can replace the exe.
+        app.state.updates.stop = lambda: setattr(server, "should_exit", True)
+        if app.state.lib._update_check():  # not settings(): that may wait for Ollama
+            app.state.updates.check_in_background()
         # On Ctrl+C uvicorn shuts down, then raises it again: that is a normal stop here.
         with sock, _window_title("Manual assistant"), contextlib.suppress(KeyboardInterrupt):
-            uvicorn.Server(_config(app, port)).run(sockets=[sock])
+            server.run(sockets=[sock])
         # progress too: the start-up job is busy for a moment with nothing to index.
         if app.state.indexer.busy and app.state.indexer.progress:
             print(

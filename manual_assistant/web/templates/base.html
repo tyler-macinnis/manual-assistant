@@ -22,6 +22,7 @@
   </nav>
 </header>
 <main id="main">
+  {% block update %}{% include "_update.html" %}{% endblock %}
   <p class="caption">Answers only from the PDFs you load, cites the document and page, and says so when they don't cover the question. Check anything safety-related against the page.</p>
   {% block content %}{% endblock %}
 </main>

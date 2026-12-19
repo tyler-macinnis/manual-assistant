@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 - 2026-12-18
+
+- Windows: an installer, `manual-assistant-Setup-0.4.0.exe`. It installs the app for your
+  user without admin rights, adds it to the Start menu and to Windows' list of installed
+  apps, and uninstalls from there. Your library is not touched by either. The single
+  `manual-assistant-0.4.0.exe` is still published, to run without installing.
+- The app looks for a newer release on GitHub when it starts, and every page says so when
+  there is one. An installed copy has an **Update now** button: it downloads the new
+  installer, checks it against the SHA-256 GitHub lists for it, installs it and starts the app
+  again. The single exe and a pipx install are told where to get the new version.
+- This check is the app's first request to anything but Ollama. It sends nothing about your
+  documents or questions, and **Settings** turns it off (so does
+  `manual-assistant settings --update-check off`). Settings also shows the version and has
+  **Check for a new version now**.
+- Ctrl+C in a double-clicked window closes it without asking for Enter.
+
 ## 0.3.2 - 2026-12-18
 
 - The app's console window opens with a short block in place of one long line: the version,

@@ -42,8 +42,18 @@
   <label for="max_pages">Page limit per document (0 = no limit)</label>
   <input id="max_pages" name="max_pages" type="number" min="0" step="1" required value="{{ values.max_pages }}">
   <p class="hint">A new limit also applies to the documents already added: those it changes are read again.</p>
+  <h2 id="updates">Updates</h2>
+  <label><input type="checkbox" name="update_check" value="on"{% if values.update_check %} checked{% endif %}> Look for a new version when the app starts</label>
+  <p class="hint">Asks GitHub for the latest release. Nothing about your documents or questions is sent.</p>
   <p><button type="submit">Save</button></p>
 </form>
+
+<form method="post" action="/update/check" hx-disable>
+  {{ csrf_field() }}
+  <p>This is version {{ VERSION }}. <button type="submit" class="secondary">Check for a new version now</button></p>
+</form>
+{% if checked == "failed" %}<p class="error" role="alert">GitHub could not be asked for the latest version. Check the connection, then try again.</p>
+{% elif checked == "ok" and not update.release %}<p class="ok" role="status">This is the latest version.</p>{% endif %}
 
 <h2>Data</h2>
 <p>Documents, answers and settings are kept in <code>{{ data }}</code></p>

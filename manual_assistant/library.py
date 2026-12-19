@@ -224,6 +224,7 @@ class Settings:
     ollama_url: str
     context_tokens: int
     max_pages: int = 0  # pages read per document; 0 = every page
+    update_check: bool = True  # ask GitHub for a newer version when the app starts
 
 
 @dataclass
@@ -614,6 +615,7 @@ class Library:
             chosen["embed_model"] or "",
             *self._server(),
             self._max_pages(),
+            self._update_check(),
         )
 
     def set_settings(
@@ -624,8 +626,10 @@ class Library:
         ollama_url: str | None = None,
         context_tokens: int | None = None,
         max_pages: int | None = None,
+        update_check: bool | None = None,
     ) -> Settings:
         """None leaves a value as it is; "" unsets a model. Nothing is stored if one is bad.
+        update_check is whether the app asks GitHub for a newer version when it starts.
 
         A new embedding model has no vectors yet, and a new page limit applies to stored
         documents when they are read again: call process() for both.
@@ -658,6 +662,7 @@ class Library:
             "ollama_url": ollama_url,
             "context_tokens": context_tokens,
             "max_pages": max_pages,
+            "update_check": None if update_check is None else "on" if update_check else "off",
         }
         with self.db:
             for key, value in changes.items():
@@ -953,6 +958,9 @@ class Library:
 
     def _max_pages(self) -> int:
         return int(self._get("max_pages") or 0)
+
+    def _update_check(self) -> bool:
+        return self._get("update_check") != "off"
 
     def _server(self) -> tuple[str, int]:
         return self._get("ollama_url") or OLLAMA_URL, int(

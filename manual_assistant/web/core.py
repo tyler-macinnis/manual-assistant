@@ -22,6 +22,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import PlainTextResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .. import __version__, updates
 from ..client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL
 from ..ingest import doc_name
 from ..library import Library
@@ -65,7 +66,11 @@ templates = Jinja2Templates(
     )
 )
 templates.env.globals.update(
-    DEFAULT_CHAT_MODEL=DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL=DEFAULT_EMBED_MODEL
+    DEFAULT_CHAT_MODEL=DEFAULT_CHAT_MODEL,
+    DEFAULT_EMBED_MODEL=DEFAULT_EMBED_MODEL,
+    VERSION=__version__,
+    RELEASES=updates.RELEASES,
+    update_kind=lambda: updates.kind(),  # looked up at each call, so a test can replace it
 )
 
 # The library words its messages for the command line; in the app the fix is a page or a
@@ -197,9 +202,14 @@ async def check_csrf(request: Request) -> None:
 
 
 def render(request: Request, template: str, status_code: int = 200, **context) -> Response:
-    """A template with the CSRF token added, for base.html and csrf_field()."""
+    """A template with the CSRF token, for base.html and csrf_field(), and the update notice's
+    state, for _update.html."""
+    state = request.app.state
     return templates.TemplateResponse(
-        request, template, {"csrf": request.app.state.csrf, **context}, status_code=status_code
+        request,
+        template,
+        {"csrf": state.csrf, "update": state.updates, **context},
+        status_code=status_code,
     )
 
 

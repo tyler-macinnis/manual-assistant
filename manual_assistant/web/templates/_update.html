@@ -1,0 +1,34 @@
+{# The update notice, on every page but the source viewer; polled while the installer
+   downloads. The version is digits and dots (updates.parse). The error is the app's own
+   wording, but it can carry a system message, so htmx ignores the whole notice. #}
+{% from "_macros.html" import csrf_field with context %}
+{% set u = update %}
+{% if u.release %}
+<div id="update"{% if u.stage == "downloading" %} hx-get="/update" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+  <div class="notice" hx-disable>
+    {% if u.stage == "downloading" %}
+    <p class="progress"><label for="update-progress">Downloading version {{ u.release.version }}</label>
+      <progress id="update-progress" max="{{ u.release.size }}" value="{{ u.done }}"></progress></p>
+    {% elif u.stage == "installing" %}
+    <p role="status">Installing version {{ u.release.version }}. The app closes now and opens again in a new tab when the installer is done. This tab can be closed.</p>
+    {% else %}
+    {% if u.stage == "failed" %}<p class="error" role="alert">{{ u.error }}</p>{% endif %}
+    <p>Version {{ u.release.version }} is available. This is version {{ VERSION }}.
+      <a href="{{ RELEASES }}" target="_blank" rel="noopener">What changed<span class="visually-hidden"> (opens in a new tab)</span></a></p>
+    {% if update_kind() == "installed" and u.release.url %}
+    <form method="post" action="/update">
+      {{ csrf_field() }}
+      <button type="submit">{{ "Try again" if u.stage == "failed" else "Update now" }}</button>
+    </form>
+    <p class="hint">Downloads the installer from GitHub, checks it, and restarts the app. Your library stays.</p>
+    {% elif update_kind() == "installed" %}
+    <p class="hint">This release has no installer the app can check, so it cannot update itself. Download the installer from that page.</p>
+    {% elif update_kind() == "source" %}
+    <p class="hint">Update it the way it was installed, for example <code>pipx reinstall manual-assistant</code>.</p>
+    {% else %}
+    <p class="hint">Download the installer from that page to get updates with one click from now on, or the new exe to replace this one.</p>
+    {% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endif %}

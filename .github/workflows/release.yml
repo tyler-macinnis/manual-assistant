@@ -1,7 +1,8 @@
 name: Release
 
-# A version tag such as v0.2.0 builds the wheel and the Windows exe and publishes them as a
-# GitHub release. scripts/package.py refuses a tag that does not match __version__.
+# A version tag such as v0.2.0 builds the wheel, the Windows exe and its installer and publishes
+# them as a GitHub release. scripts/package.py refuses a tag that does not match __version__.
+# Installed copies find their update by the installer's name: manual-assistant-Setup-VERSION.exe.
 on:
   push:
     tags: ["v*"]
@@ -46,6 +47,6 @@ jobs:
       - run: |
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Manual assistant ${GITHUB_REF_NAME#v}" \
-            --notes "What changed: CHANGELOG.md. The Windows exe is not code-signed; see the README."
+            --notes "What changed: CHANGELOG.md. The Windows installer and exe are not code-signed; see the README."
         env:
           GH_TOKEN: ${{ github.token }}
