@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import secrets
 import socket
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 
@@ -18,7 +20,7 @@ from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp
 
 from ..client import LLMClient
-from ..library import Library, LibraryError
+from ..library import ORPHAN_AGE, Library, LibraryError
 from . import ask_page, library_page, settings_page
 from .core import HERE, Guard, Indexer, check_csrf
 
@@ -49,6 +51,13 @@ def create_app(data: str | Path | None = None, client: LLMClient | None = None) 
     app.state.lib, app.state.lock = lib, threading.Lock()
     app.state.ask_lib, app.state.ask_lock = Library(lib.data, client), threading.Lock()
     app.state.indexer = Indexer(Library(lib.data, client))
+    app.state.uploads = uploads = lib.data / "uploads"
+    uploads.mkdir(exist_ok=True)
+    for file in uploads.iterdir():
+        # Left by a crash or a stop. A recent one may be another serve's, still queued there.
+        if time.time() - file.stat().st_mtime > ORPHAN_AGE:
+            with contextlib.suppress(PermissionError):
+                file.unlink(missing_ok=True)
     app.state.jobs = {}
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     for page in (ask_page, library_page, settings_page):
@@ -67,8 +76,8 @@ def create_app(data: str | Path | None = None, client: LLMClient | None = None) 
 
 
 def close(app: FastAPI) -> None:
-    app.state.indexer.stop()
-    app.state.indexer.lib.close()
+    if app.state.indexer.stop():  # a read still running keeps its Library until it ends
+        app.state.indexer.lib.close()
     app.state.ask_lib.close()
     app.state.lib.close()
 

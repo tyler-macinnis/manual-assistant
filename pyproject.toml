@@ -6,8 +6,10 @@ license = "MIT"
 requires-python = ">=3.12"
 # The app: fastapi routes requests (and has the telemetry switch the app turns off),
 # uvicorn serves them, jinja2 renders the pages, python-multipart reads uploads.
+# numpy does the embedding search.
 dependencies = [
     "pypdf>=5",
+    "numpy>=2",
     "fastapi>=0.168",
     "uvicorn>=0.56",
     "jinja2>=3.1.6",

@@ -1,5 +1,5 @@
-"""Settings: the two model pickers with Test, the Ollama address, the context size and
-where the data lives."""
+"""Settings: the two model pickers with Test, the Ollama address, the context size, the
+page limit and where the data lives."""
 
 from __future__ import annotations
 
@@ -16,13 +16,14 @@ router = APIRouter()
 Field = Annotated[str, Form()]
 
 
-def _values(chat_model, embed_model, ollama_url, context_tokens) -> dict[str, str]:
+def _values(chat_model, embed_model, ollama_url, context_tokens, max_pages) -> dict[str, str]:
     """The form's values: stored ones, or as typed so a refused save keeps them."""
     return {
         "chat_model": chat_model,
         "embed_model": embed_model,
         "ollama_url": ollama_url,
         "context_tokens": str(context_tokens),
+        "max_pages": str(max_pages),
     }
 
 
@@ -47,12 +48,23 @@ def _page(
     )
 
 
+def _number(text: str) -> int | str:
+    try:
+        return int(text)
+    except ValueError:
+        return text
+
+
 @router.get("/settings")
 def settings(request: Request, saved: str = "") -> Response:
     with locked(request) as lib:
         current = lib.settings()
         values = _values(
-            current.chat_model, current.embed_model, current.ollama_url, current.context_tokens
+            current.chat_model,
+            current.embed_model,
+            current.ollama_url,
+            current.context_tokens,
+            current.max_pages,
         )
         return _page(request, lib, values, saved=bool(saved))
 
@@ -64,12 +76,11 @@ def save(
     context_tokens: Field = "",
     chat_model: Field = "",
     embed_model: Field = "",
+    max_pages: Field = "",
 ) -> Response:
-    values = _values(chat_model, embed_model, ollama_url, context_tokens)
-    try:
-        tokens: int | str = int(context_tokens)
-    except ValueError:
-        tokens = context_tokens  # set_settings refuses it with the message that names the fix
+    values = _values(chat_model, embed_model, ollama_url, context_tokens, max_pages)
+    # Not numbers: set_settings refuses them with the message that names the fix.
+    tokens, pages = _number(context_tokens), _number(max_pages)
     with locked(request) as lib:
         # "(none)" for a model never chosen keeps it unchosen, so an installed default can
         # still be suggested once Ollama answers; storing "" would rule that out for good.
@@ -81,10 +92,12 @@ def save(
                 embed_model=embed,
                 ollama_url=ollama_url,
                 context_tokens=tokens,
+                max_pages=pages,
             )
         except LibraryError as exc:
             return _page(request, lib, values, 400, error=str(exc))
-    request.app.state.indexer.process()  # a new embedding model needs its vectors
+    # A new embedding model needs its vectors; a new page limit re-reads stored documents.
+    request.app.state.indexer.process()
     return RedirectResponse("/settings?saved=1", 303)
 
 
@@ -96,9 +109,10 @@ def try_model(
     context_tokens: Field = "",
     chat_model: Field = "",
     embed_model: Field = "",
+    max_pages: Field = "",
 ) -> Response:
     """One small request to the model picked in the form, which is not saved."""
-    values = _values(chat_model, embed_model, ollama_url, context_tokens)
+    values = _values(chat_model, embed_model, ollama_url, context_tokens, max_pages)
     if test not in ("chat", "embed"):
         raise HTTPException(400, "Reload this page and try again.")
     model = values[f"{test}_model"]

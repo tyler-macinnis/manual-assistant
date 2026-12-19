@@ -1,8 +1,10 @@
 """The library service, with a fake model client and a temporary data folder."""
 
+import hashlib
 import json
 import os
 import sqlite3
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,7 @@ import pytest
 from manual_assistant import library
 from manual_assistant.answer import NOT_FOUND, excerpt
 from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, OllamaClient
+from manual_assistant.index import Cache
 from manual_assistant.ingest import read_pdf
 from manual_assistant.library import (
     Library,
@@ -22,6 +25,7 @@ from manual_assistant.library import (
 
 from .fakes import FakeClient
 from .pdfgen import make_pdf
+from .test_chunk_reference import WORDS
 
 VOLTS = make_pdf(
     [["1 Ratings", "The widget runs at up to 12 volts.", "Caution: the case gets hot."]],
@@ -29,6 +33,33 @@ VOLTS = make_pdf(
 )
 AMPS = make_pdf([["1 Current", "The gadget draws 3 amps at most."]], outline=[("1 Current", 0)])
 SCAN = make_pdf([[]])
+# 100 sections of one chunk each: 7 batches of EMBED_BATCH (16).
+SECTIONS = make_pdf(
+    [
+        [
+            line
+            for i in range(100)
+            for line in (
+                f"{i + 1} Topic {WORDS[i % 26]} {WORDS[i // 26]}",
+                f"Section {i + 1} is about {WORDS[(i * 7) % 26]}.",
+            )
+        ]
+    ]
+)
+
+
+def book(pages: int, special: dict[int, str] | None = None) -> bytes:
+    """One line per page; the words vary, so no line looks like a running header."""
+    return make_pdf(
+        [
+            [
+                (special or {}).get(
+                    p, f"{WORDS[p % 26]} {WORDS[(p // 26) % 26]} {WORDS[(p * 5) % 26]} reading {p}"
+                )
+            ]
+            for p in range(1, pages + 1)
+        ]
+    )
 
 
 def reply(ids: list[str], answer: str = "12 volts.") -> str:
@@ -51,7 +82,7 @@ def count(lib: Library, table: str) -> int:
 
 def test_added_pdf_survives_restart(tmp_path):
     lib = open_library(tmp_path)
-    assert lib.add(VOLTS, "widget.pdf").status == "ready"
+    assert lib.add(VOLTS, "widget.pdf").status == "embedding"
     assert lib.process() == ""
     lib.close()
 
@@ -74,10 +105,11 @@ def test_same_name_different_content_replaces(tmp_path):
     old = lib.add(VOLTS, "widget.pdf")
     lib.process()
     new = lib.add(make_pdf([["1 Ratings", "The widget now takes 24 volts."]]), "widget.pdf")
-    assert new.status == "ready" and new.sha256 != old.sha256
+    assert new.status == "embedding" and new.sha256 != old.sha256
     assert [d.sha256 for d in lib.documents()] == [new.sha256]
     assert pdfs(tmp_path) == [f"{new.sha256}.pdf"]
-    assert count(lib, "vectors") == 0
+    assert count(lib, "chunk_vectors") == 0
+    lib.process()
     hits = lib.search("12 volts").chunks
     assert [c.id for c in hits] == ["widget:0"] and "24 volts" in hits[0].text
 
@@ -88,7 +120,7 @@ def test_same_file_twice_changes_nothing(tmp_path, monkeypatch):
     first = lib.add(VOLTS, "widget.pdf")
     lib.process()
     embeds = len(fake.embed_calls)
-    monkeypatch.setattr("manual_assistant.index.read_pdf", lambda *a: pytest.fail("read again"))
+    monkeypatch.setattr(library, "read_pdf", lambda *a: pytest.fail("read again"))
     second = lib.add(VOLTS, "widget.pdf")
     assert lib.process() == ""
     assert (second.sha256, second.added_at) == (first.sha256, first.added_at)
@@ -129,9 +161,10 @@ def test_remove_deletes_chunks_vectors_and_file(tmp_path):
     lib.add(VOLTS, "widget.pdf")
     lib.process()
     lib.ask("How many volts?")
-    assert count(lib, "vectors") == 1
+    assert count(lib, "chunk_vectors") == 1
     assert lib.remove("widget") and not lib.remove("widget")
-    assert [count(lib, t) for t in ("docs", "vectors", "documents", "history")] == [0, 0, 0, 1]
+    tables = ("docs", "chunk_vectors", "documents", "history")
+    assert [count(lib, t) for t in tables] == [0, 0, 0, 1]
     assert pdfs(tmp_path) == []
 
 
@@ -233,11 +266,10 @@ def test_reindex_rebuilds_from_stored_pdf(tmp_path, monkeypatch):
     doc = lib.add(VOLTS, "widget.pdf")
     lib.process()
     reads = []
-    monkeypatch.setattr(
-        "manual_assistant.index.read_pdf", lambda *a: reads.append(a[1]) or read_pdf(*a)
-    )
+    monkeypatch.setattr(library, "read_pdf", lambda *a: reads.append(a[1]) or read_pdf(*a))
     lib.reindex("widget")
     assert [d.status for d in lib.documents()] == ["queued"]
+    assert count(lib, "chunk_vectors") == 0
     lib.process()
     assert reads == ["widget"] and [d.status for d in lib.documents()] == ["ready"]
     assert lib.search("volts").chunks
@@ -372,9 +404,8 @@ def test_embedding_model_change(tmp_path):
     lib.process()
     assert lib.search("volts").mode == "hybrid"
 
-    lib.add(AMPS, "gadget.pdf")
-    result = lib.search("volts")
-    assert result.mode == "keyword" and "1 of 2 documents" in result.note
+    lib.add(AMPS, "gadget.pdf")  # still being indexed, so not searched yet
+    assert lib.search("volts").mode == "hybrid"
 
 
 def test_old_vectors_kept_on_switch_back(tmp_path):
@@ -465,6 +496,7 @@ def test_settings_roundtrip_and_validation(tmp_path):
 def test_adding_again_restores_a_lost_stored_copy(tmp_path):
     lib = open_library(tmp_path)
     doc = lib.add(VOLTS, "widget.pdf")
+    lib.process()
     (tmp_path / "pdfs" / f"{doc.sha256}.pdf").unlink()
     with pytest.raises(LibraryError, match="Add the file again"):
         lib.reindex("widget")
@@ -477,13 +509,13 @@ def test_orphan_sweep_spares_an_add_still_reading_in_another_process(tmp_path, m
     lib = open_library(tmp_path)
     lib.add(VOLTS, "widget.pdf")
     other = open_library(tmp_path)
-    real_load = lib.cache.load
+    real_read = library.read_pdf
 
-    def load_while_other_processes(data, name, progress=None):
+    def read_while_other_processes(*args):
         other.process()  # the new PDF is on disk, but no row names it yet
-        return real_load(data, name, progress)
+        return real_read(*args)
 
-    monkeypatch.setattr(lib.cache, "load", load_while_other_processes)
+    monkeypatch.setattr(library, "read_pdf", read_while_other_processes)
     new = lib.add(make_pdf([["1 Ratings", "The widget now takes 24 volts."]]), "widget.pdf")
     assert pdfs(tmp_path) == [f"{new.sha256}.pdf"]
 
@@ -546,3 +578,322 @@ def test_pdf_path(tmp_path):
     path.unlink()
     with pytest.raises(LibraryError, match="Add the file again"):
         lib.pdf_path("widget")
+
+
+# Stage 3: long documents, background indexing that resumes, and the in-memory index.
+
+
+def test_page_limit_setting(tmp_path):
+    lib = Library(tmp_path, FakeClient())
+    assert lib.settings().max_pages == 0  # no limit
+    assert lib.set_settings(max_pages=300).max_pages == 300
+    for bad in (-1, "300", True, 2.5, 1_000_001, 10**18):
+        with pytest.raises(LibraryError, match="manual-assistant settings --max-pages 0"):
+            lib.set_settings(max_pages=bad)
+    assert lib.settings().max_pages == 300
+    assert lib.set_settings(max_pages=1_000_000).max_pages == 1_000_000
+
+
+def test_reads_1800_pages_and_a_new_page_limit_applies_to_stored_documents(tmp_path):
+    lib = open_library(tmp_path)
+    lib.add(book(1800, {1500: "zirconium bolts hold the lid on this page"}), "big.pdf")
+    assert lib.process() == ""
+    [doc] = lib.documents()
+    assert (doc.status, doc.pages, doc.warnings, doc.embedded) == ("ready", 1800, [], True)
+    [(chunks,)] = lib.db.execute("SELECT chunks FROM docs").fetchall()
+    assert max(c["page_end"] for c in json.loads(chunks)) == 1800
+    [hit] = lib.search("zirconium", k=1).chunks
+    assert hit.page_start <= 1500 <= hit.page_end and "zirconium" in hit.text
+
+    lib.set_settings(max_pages=300)
+    assert lib.documents()[0].status == "ready"  # re-read by process(), not by the setting
+    lib.process()
+    [doc] = lib.documents()
+    assert (doc.status, doc.pages, doc.embedded) == ("ready", 300, True)
+    assert doc.warnings == ["big has 1800 pages; only the first 300 were indexed."]
+    assert all("zirconium" not in c.text for c in lib.search("zirconium").chunks)
+
+    lib.set_settings(max_pages=0)
+    lib.process()
+    [doc] = lib.documents()
+    assert (doc.status, doc.pages, doc.warnings) == ("ready", 1800, [])
+
+
+def test_a_stage_2_folder_is_migrated(tmp_path):
+    db = sqlite3.connect(tmp_path / "library.sqlite")
+    migrate(db, library.MIGRATIONS[:1])
+    db.executemany(
+        "INSERT INTO settings VALUES (?, ?)",
+        [("chat_model", "fake-chat"), ("embed_model", "fake-embed")],
+    )
+    db.commit()
+    db.close()
+    cache = Cache(tmp_path / "library.sqlite")
+    (tmp_path / "pdfs").mkdir()
+    for name, pdf in (("widget", VOLTS), ("capped", book(5))):
+        doc = cache.load(pdf, name)
+        cache.vectors(doc, "fake-embed", FakeClient())
+        cache.db.execute(
+            "INSERT INTO documents VALUES (?, ?, 'ready', '', '2026-12-01T00:00:00+00:00')",
+            (name, doc.sha256),
+        )
+        (tmp_path / "pdfs" / f"{doc.sha256}.pdf").write_bytes(pdf)
+    # As if read under the old 300-page cap.
+    cache.db.execute("UPDATE docs SET pages = 300 WHERE name = 'capped'")
+    cache.db.commit()
+    cache.db.close()
+
+    fake = FakeClient()
+    lib = Library(tmp_path, fake)
+    assert lib.db.execute("PRAGMA user_version").fetchone() == (2,)
+    assert (count(lib, "vectors"), count(lib, "chunk_vectors")) == (0, 2)
+    assert [(d.name, d.status, d.embedded) for d in lib.documents()] == [
+        ("capped", "ready", True),
+        ("widget", "ready", True),
+    ]
+    assert lib.search("volts").mode == "hybrid" and fake.embed_calls == [["volts"]]
+
+    lib.process()  # reads the capped document again, in full, and embeds only that one
+    assert [(d.name, d.status, d.pages, d.embedded) for d in lib.documents()] == [
+        ("capped", "ready", 5, True),
+        ("widget", "ready", 1, True),
+    ]
+    assert not any("volts" in text for call in fake.embed_calls[1:] for text in call)
+
+
+def test_a_new_document_joins_search_when_its_indexing_finishes(tmp_path):
+    lib = open_library(tmp_path)
+    lib.add(VOLTS, "widget.pdf")
+    lib.process()
+    assert lib.add(AMPS, "gadget.pdf").status == "embedding"
+    result = lib.search("amps volts")
+    assert result.mode == "hybrid" and [c.doc for c in result.chunks] == ["widget"]
+    assert lib.process() == ""
+    assert "gadget" in [c.doc for c in lib.search("amps").chunks]
+
+    only_pending = open_library(tmp_path / "b")
+    only_pending.add(VOLTS, "widget.pdf")
+    answer = only_pending.ask("How many volts?")
+    assert "still being indexed" in answer.message and "manual-assistant list" in answer.message
+    assert answer.id == 0
+
+
+def test_the_old_revision_stays_searchable_while_its_replacement_is_read(tmp_path, monkeypatch):
+    lib = open_library(tmp_path)
+    old = lib.add(VOLTS, "widget.pdf")
+    lib.process()
+    other = open_library(tmp_path)
+    seen = []
+    real_read = library.read_pdf
+
+    def read_while_searching(*args):
+        seen.extend(c.text for c in other.search("volts").chunks)
+        return real_read(*args)
+
+    monkeypatch.setattr(library, "read_pdf", read_while_searching)
+    new = lib.add(make_pdf([["1 Ratings", "The widget now takes 24 volts."]]), "widget.pdf")
+    assert len(seen) == 1 and "12 volts" in seen[0]
+    assert new.status == "embedding" and pdfs(tmp_path) == [f"{new.sha256}.pdf"]
+    assert count(lib, "docs") == 1 and count(lib, "chunk_vectors") == 0
+    assert other.search("volts").chunks == []  # the new revision joins when it is embedded
+    lib.process()
+    [hit] = other.search("volts").chunks
+    assert hit.id == "widget:0" and "24 volts" in hit.text and old.sha256 != new.sha256
+
+
+def test_stopped_indexing_resumes_without_embedding_a_batch_twice(tmp_path):
+    first = FakeClient()
+    lib = open_library(tmp_path, first)
+    assert lib.add(SECTIONS, "sections.pdf").chunks == 100
+    progress = []
+    stop = lambda: len(first.embed_calls) >= 3  # noqa: E731
+    assert lib.process(lambda *a: progress.append(a), stop) == ""
+    assert progress[-1] == ("sections", "embedding", 48, 100)
+    assert lib.documents()[0].status == "embedding" and count(lib, "chunk_vectors") == 3
+    assert lib.search("topic").chunks == []
+    lib.close()
+
+    again = FakeClient()
+    lib = Library(tmp_path, again)
+    assert lib.process() == ""
+    assert len(again.embed_calls) == 4
+    embedded = Counter(text for c in (first, again) for call in c.embed_calls for text in call)
+    assert len(embedded) == 100 and set(embedded.values()) == {1}
+    [doc] = lib.documents()
+    assert (doc.status, doc.embedded) == ("ready", True)
+    assert lib.search("topic").mode == "hybrid"
+
+
+def test_indexing_killed_mid_batch_resumes_at_that_batch(tmp_path):
+    class Killed(FakeClient):
+        def embed(self, model, texts):
+            if len(self.embed_calls) == 3:
+                raise KeyboardInterrupt  # not an Exception: the process dies here
+            return super().embed(model, texts)
+
+    lib = open_library(tmp_path, Killed())
+    lib.add(SECTIONS, "sections.pdf")
+    with pytest.raises(KeyboardInterrupt):
+        lib.process()
+    lib.close()
+    again = FakeClient()
+    lib = Library(tmp_path, again)
+    assert lib.process() == "" and len(again.embed_calls) == 4
+    assert lib.documents()[0].status == "ready"
+
+
+def test_model_change_mid_embedding_stops_and_switching_back_resumes(tmp_path):
+    client = FakeClient()
+    lib = open_library(tmp_path, client, embed_model="first-embed")
+    lib.add(SECTIONS, "sections.pdf")
+    real_embed = client.embed
+
+    def embed_then_switch(model, texts):
+        if len(client.embed_calls) == 1:
+            lib.set_settings(embed_model="second-embed")
+        return real_embed(model, texts)
+
+    client.embed = embed_then_switch
+    assert lib.process() == ""
+    assert len(client.embed_calls) == 2 and lib.documents()[0].status == "embedding"
+    client.embed = real_embed
+    lib.process()
+    assert len(client.embed_calls) == 9 and lib.documents()[0].status == "ready"
+    lib.set_settings(embed_model="first-embed")
+    assert lib.search("topic").mode == "keyword"  # 2 of 7 batches so far
+    lib.process()
+    assert len(client.embed_calls) == 14  # the 5 batches first-embed still lacked
+    models = lib.db.execute("SELECT model, COUNT(*) FROM chunk_vectors GROUP BY model").fetchall()
+    assert models == [("first-embed|", 7), ("second-embed|", 7)]
+    assert lib.search("topic").mode == "hybrid"
+
+
+@pytest.mark.parametrize("error", [RuntimeError("the reply was not JSON"), None])
+def test_any_error_while_embedding_finishes_documents_keyword_only(tmp_path, error):
+    class Broken(FakeClient):
+        def embed(self, model, texts):
+            if error:
+                raise error
+            return super().embed(model, texts)[:-1]  # one vector fewer than texts
+
+    lib = open_library(tmp_path, Broken())
+    lib.add(VOLTS, "widget.pdf")
+    reason = lib.process()
+    assert "could not be built" in reason and "manual-assistant models --test" in reason
+    [doc] = lib.documents()
+    assert (doc.status, doc.embedded) == ("ready", False)
+    result = lib.search("volts")
+    assert result.chunks and result.mode == "keyword" and "1 of 1 documents" in result.note
+
+
+def test_index_is_kept_in_memory_and_follows_another_library(tmp_path, monkeypatch):
+    built = []
+
+    class Counted(library.Index):
+        def __init__(self, *args, **kwargs):
+            built.append(1)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(library, "Index", Counted)
+    lib = open_library(tmp_path, FakeClient([reply(["widget:0"])]))
+    lib.add(VOLTS, "widget.pdf")
+    lib.process()
+    assert lib.search("volts").mode == "hybrid"
+    before = len(built)
+    lib.search("volts")
+    lib.ask("How many volts?")
+    assert len(built) == before  # nothing changed, so nothing is built
+
+    other = open_library(tmp_path)
+    other.add(AMPS, "gadget.pdf")
+    assert [c.doc for c in lib.search("amps").chunks] == ["widget"]  # gadget is being indexed
+    other.process()
+    assert [c.doc for c in lib.search("amps").chunks] == ["gadget", "widget"]
+    other.remove("gadget")
+    assert [c.doc for c in lib.search("amps").chunks] == ["widget"]
+    other.set_settings(embed_model="other-embed")
+    result = lib.search("volts")
+    assert result.mode == "keyword" and "no vectors for other-embed" in result.note
+    other.process()
+    assert lib.search("volts").mode == "hybrid"
+    monkeypatch.setattr("manual_assistant.index.CHUNKER_VERSION", 99)
+    assert lib.search("volts").chunks == []  # waiting to be read again
+
+
+def test_vectors_of_another_size_fall_back_to_keyword(tmp_path):
+    lib = open_library(tmp_path)
+    lib.add(VOLTS, "widget.pdf")
+    gadget = lib.add(AMPS, "gadget.pdf")
+    lib.process()
+    assert lib.search("volts").mode == "hybrid"
+
+    class Narrow(FakeClient):
+        def embed(self, model, texts):
+            return [v[:32] for v in super().embed(model, texts)]
+
+    lib.client = Narrow()  # the model was pulled again with another vector size
+    result = lib.search("volts")
+    assert result.chunks and result.mode == "keyword"
+    assert "manual-assistant settings --embed-model" in result.note
+
+    lib.client = FakeClient()
+    with lib.db:
+        lib.db.execute(
+            "UPDATE chunk_vectors SET dim = 32, data = substr(data, 1, count * 128) WHERE sha = ?",
+            (gadget.sha256,),
+        )
+    result = lib.search("volts")
+    assert result.chunks and result.mode == "keyword"
+    assert "manual-assistant settings --embed-model" in result.note
+
+
+def test_add_from_a_path(tmp_path):
+    source = tmp_path / "in" / "widget.pdf"
+    source.parent.mkdir()
+    source.write_bytes(VOLTS)
+    lib = open_library(tmp_path / "lib")
+    doc = lib.add(source, "widget.pdf")
+    assert doc.sha256 == hashlib.sha256(VOLTS).hexdigest() and doc.chunks == 1
+    assert pdfs(tmp_path / "lib") == [f"{doc.sha256}.pdf"]
+    with pytest.raises(FileNotFoundError):
+        lib.add(tmp_path / "in" / "missing.pdf", "missing.pdf")
+    assert pdfs(tmp_path / "lib") == [f"{doc.sha256}.pdf"]  # no temporary file left
+    assert [d.name for d in lib.documents()] == ["widget"]
+
+
+@pytest.mark.parametrize("dim", [64, 32])
+def test_vectors_rebuilt_between_two_searches_are_used(tmp_path, dim):
+    class Other(FakeClient):
+        def embed(self, model, texts):
+            return [list(reversed(v))[:dim] for v in super().embed(model, texts)]
+
+    a = open_library(tmp_path)
+    a.add(VOLTS, "widget.pdf")
+    a.process()
+    assert a.search("volts").mode == "hybrid"
+
+    b = open_library(tmp_path, Other())
+    b.remove("widget")
+    b.add(VOLTS, "widget.pdf")  # the same name, file and pages: only the vectors differ
+    b.process()
+    a.client = Other()
+    result = a.search("volts")
+    assert result.mode == "hybrid" and result.note == ""
+    (data,) = b.db.execute("SELECT data FROM chunk_vectors").fetchone()
+    assert a._matrix.tobytes() == data
+
+
+def test_search_and_ask_name_the_documents_still_being_indexed(tmp_path):
+    lib = open_library(tmp_path, FakeClient([reply(["widget:0"])]))
+    lib.add(VOLTS, "widget.pdf")
+    lib.process()
+    lib.add(AMPS, "gadget.pdf")
+    note = "Not searched yet, still being indexed: gadget."
+    assert lib.search("volts").note == note
+    assert lib.ask("How many volts?").note == note
+    lib.set_settings(embed_model="other-embed")
+    result = lib.search("volts")
+    keyword = "1 of 1 documents have no vectors for other-embed yet, so search is by keyword only."
+    assert result.note == f"{keyword} {note}"
+    lib.process()
+    assert lib.search("volts").note == ""

@@ -1,6 +1,7 @@
 """The Settings page: model pickers with Test, the Ollama address, the context size and
 the data folder. Model names are never the defaults, so nothing passes by suggestion."""
 
+import re
 from html.parser import HTMLParser
 
 from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, OLLAMA_URL
@@ -16,6 +17,7 @@ FORM = {
     "embed_model": "beta-embed",
     "ollama_url": OLLAMA_URL,
     "context_tokens": "4096",
+    "max_pages": "0",
 }
 
 
@@ -117,6 +119,8 @@ def test_bad_values_give_400_store_nothing_and_keep_the_typed_values(tmp_path):
             ({"ollama_url": "file:///etc/passwd"}, "must start with http://"),
             ({"context_tokens": "0"}, "at least 1"),
             ({"context_tokens": "lots"}, "at least 1"),
+            ({"max_pages": "-1"}, "settings --max-pages 0"),
+            ({"max_pages": "lots"}, "settings --max-pages 0"),
         ):
             r = c.post("/settings", data=FORM | change)
             assert r.status_code == 400, change
@@ -125,6 +129,25 @@ def test_bad_values_give_400_store_nothing_and_keep_the_typed_values(tmp_path):
             (value,) = change.values()
             assert f'value="{value}"' in r.text
             assert selected(r.text, "chat_model") == ("alpha-chat", "alpha-chat")
+
+
+def test_page_limit_field_saves_and_applies_to_stored_documents(tmp_path):
+    two_pages = make_pdf([["Page one is about volts."], ["Page two is about amps."]])
+    with make_app(tmp_path, FakeClient(models=MODELS)) as app:
+        add_doc(app, "manual", two_pages)
+        c = browser(app)
+        html = c.get("/settings").text
+        assert '<label for="max_pages">Page limit per document (0 = no limit)</label>' in html
+        (field,) = re.findall(r'<input id="max_pages"[^>]*>', html)
+        assert 'name="max_pages" type="number" min="0" step="1" required value="0"' in field
+
+        r = c.post("/settings", data=FORM | {"max_pages": "1"}, follow_redirects=False)
+        assert r.status_code == 303 and app.state.lib.settings().max_pages == 1
+        app.state.indexer.wait()  # the save queued process(), which reads it again
+        (doc,) = app.state.lib.documents()
+        assert (doc.pages, doc.status) == (1, "ready")
+        assert doc.warnings == ["manual has 2 pages; only the first 1 were indexed."]
+        assert 'value="1"' in re.findall(r'<input id="max_pages"[^>]*>', c.get("/settings").text)[0]
 
 
 def test_test_shows_seconds_or_the_error_without_saving(tmp_path):

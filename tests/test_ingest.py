@@ -95,12 +95,24 @@ def test_scanned_pdf_is_refused_clearly():
         read_pdf(make_pdf([[], []]), "scan")
 
 
-def test_page_cap_indexes_the_first_pages_and_says_so(monkeypatch):
-    monkeypatch.setattr(ingest, "MAX_PAGES", 2)
-    doc = read_pdf(make_pdf([[f"text on page {p} is long enough"] for p in range(4)]), "big")
+def test_page_cap_indexes_the_first_pages_and_says_so():
+    pdf = make_pdf([[f"text on page {p} is long enough"] for p in range(4)])
+    doc = read_pdf(pdf, "big", max_pages=2)
     assert doc.pages == 2
     assert doc.warnings == ["big has 4 pages; only the first 2 were indexed."]
     assert max(c.page_end for c in doc.chunks) == 2
+    whole = read_pdf(pdf, "big")  # the default, 0, is no limit
+    assert (whole.pages, whole.warnings) == (4, [])
+    assert read_pdf(pdf, "big", max_pages=4).warnings == []
+
+
+def test_reads_a_path_as_it_reads_bytes(tmp_path):
+    pdf = make_pdf([["1 Ratings", "The widget runs at up to 12 volts."]] * 2)
+    path = tmp_path / "widget.pdf"
+    path.write_bytes(pdf)
+    assert read_pdf(path, "widget") == read_pdf(pdf, "widget")
+    with pytest.raises(ValueError, match="could not be read"):
+        read_pdf(tmp_path / "missing.pdf", "missing")
 
 
 def test_not_a_pdf_is_a_value_error():

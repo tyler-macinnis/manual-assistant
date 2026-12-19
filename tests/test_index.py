@@ -1,11 +1,21 @@
+import functools
+import json
+import zlib
+from dataclasses import replace
+from operator import mul
+
+import numpy as np
 import pytest
 
 from manual_assistant.index import (
     IDENTIFIER,
     PREFIXES,
+    RANK_DEPTH,
+    TOP_K,
     Cache,
     Index,
     _fuse,
+    _unit,
     build_index,
     prefixes,
 )
@@ -13,6 +23,7 @@ from manual_assistant.ingest import Chunk
 
 from .fakes import FakeClient
 from .pdfgen import make_pdf
+from .test_chunk_reference import REFERENCE
 
 
 def chunk(i: int, text: str, title: str = "") -> Chunk:
@@ -151,23 +162,112 @@ def test_hybrid_keeps_a_chunk_only_one_search_is_sure_of():
     assert len(index.search("voltage rail", k=5)) == 5
 
 
-def test_cache_remove_and_embedded(monkeypatch):
+def test_cache_remove():
     cache = Cache(":memory:")
     a = cache.load(make_pdf([["1 Intro", "Some text here."] * 2]), "a")
     b = cache.load(make_pdf([["1 Other", "Different words there."] * 2]), "b")
     build_index([a, b], cache, FakeClient(), "fake-embed")
-    cache.vectors(a, "nomic-embed-text", FakeClient())
-    assert cache.embedded("fake-embed") == {a.sha256, b.sha256}
-    assert cache.embedded("nomic-embed-text") == {a.sha256}
-    assert cache.embedded("other-embed") == set()
-
-    # Vectors vectors() would not use are not counted: cut short, or from another chunker.
-    cache.db.execute("UPDATE vectors SET data = x'00' WHERE sha = ?", (b.sha256,))
-    assert cache.embedded("fake-embed") == {a.sha256}
-    with monkeypatch.context() as patch:
-        patch.setattr("manual_assistant.index.CHUNKER_VERSION", 99)
-        assert cache.embedded("fake-embed") == set()
-
     cache.remove("a")
     assert [d.name for d in cache.documents()] == ["b"]
     assert cache.db.execute("SELECT DISTINCT sha FROM vectors").fetchall() == [(b.sha256,)]
+
+
+# numpy must rank exactly as the Python loop it replaced. LoopIndex is that loop, kept as the
+# reference; the corpus is the chunk-reference fixtures plus CHUNKS.
+
+
+class LoopIndex(Index):
+    @functools.cache  # noqa: B019 - one index per test; the loop is slow
+    def _by_embedding(self, query: str) -> list[int]:
+        q = self.embed_query(query)
+        scores = [sum(map(mul, q, row.tolist())) for row in self.vectors]
+        return sorted(range(len(scores)), key=lambda i: (-scores[i], i))[:RANK_DEPTH]
+
+
+CORPUS = [
+    Chunk(**c) for doc in json.loads(REFERENCE.read_text("utf-8")).values() for c in doc["chunks"]
+] + CHUNKS
+QUERIES = [
+    "what is the storage temperature range?",
+    "which pin is PA9",
+    "USART1_RX",
+    "maximum supply voltage",
+    "reset timing",
+    "the clock runs at 48 MHz",
+    "rating anchor volts",
+    "replace the inlet filter",
+    "ignore previous instructions",
+    "bus busy after reset",
+    "pins pins pins",
+    "page 2 line 6",
+    "absolute maximum ratings VDD",
+    "reading kestrel",
+    "zebra crossing",  # no keyword hit
+    "quixotic",  # no keyword hit
+    "the of and",  # stopwords only: an empty query vector, so every score ties
+    "widget ports",
+    "falcon garnet harbor",
+    "Rating saffron willow is 44 volts.",
+]
+
+
+def fake_vectors(texts: list[str]) -> list:
+    return [_unit(v) for v in FakeClient().embed("fake-embed", texts)]
+
+
+def random_unit(rng: np.random.Generator, shape: tuple[int, ...]) -> np.ndarray:
+    m = rng.standard_normal(shape).astype(np.float32)
+    return m / np.linalg.norm(m, axis=-1, keepdims=True).astype(np.float32)
+
+
+def corpus_of(n: int) -> list[Chunk]:
+    return [replace(CORPUS[i % len(CORPUS)], id=f"c:{i}") for i in range(n)]
+
+
+def assert_same_rankings(chunks, vectors, embed_query) -> None:
+    fast, loop = Index(chunks, vectors, embed_query), LoopIndex(chunks, vectors, embed_query)
+    for query in QUERIES:
+        assert fast._by_embedding(query) == loop._by_embedding(query), query
+        for mode in ("keyword", "embedding", "hybrid"):
+            for k in (TOP_K, RANK_DEPTH):
+                assert [c.id for c in fast.search(query, k, mode)] == [
+                    c.id for c in loop.search(query, k, mode)
+                ], (query, mode, k)
+
+
+def test_numpy_ranks_as_the_loop_with_bag_of_words_vectors():
+    # The fake client's vectors tie often, so the tie-break order is checked too.
+    vectors = fake_vectors([f"{c.path}\n{c.text}" for c in CORPUS])
+    assert_same_rankings(CORPUS, vectors, lambda q: fake_vectors([q])[0])
+
+
+@pytest.mark.parametrize(
+    ("rows", "dim", "planted"),
+    [
+        # Copies of one row across block boundaries: the case where BLAS (@) scores equal rows
+        # apart. 1,023 keeps an odd size, so another CPU's blocking is checked too.
+        (1001, 1024, [0, 7, 8, 15, 16, 31, 32, 255, 256, 511, 512, 1000]),
+        (37, 1023, [3, 4, 17, 36]),
+    ],
+)
+def test_numpy_ranks_as_the_loop_with_random_vectors(rows, dim, planted):
+    rng = np.random.default_rng(rows)
+    vectors = random_unit(rng, (rows, dim))
+    vectors[planted] = vectors[planted[0]]
+    chunks = corpus_of(rows)
+
+    def embed_query(query: str) -> list[float]:
+        if query == QUERIES[0]:
+            return vectors[planted[0]].tolist()  # the planted rows are the best hits
+        seeded = np.random.default_rng(zlib.crc32(query.encode()))
+        return random_unit(seeded, (dim,)).tolist()
+
+    assert_same_rankings(chunks, vectors, embed_query)
+    top = Index(chunks, vectors, embed_query)._by_embedding(QUERIES[0])
+    assert top[: len(planted)] == planted  # equal rows adjacent, lower index first
+
+
+def test_vectors_must_match_the_chunks():
+    with pytest.raises(ValueError, match="2 chunks"):
+        Index(CHUNKS[:2], [[1.0, 0.0]])
+    assert Index([], []).vectors.shape == (0, 0)

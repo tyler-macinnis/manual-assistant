@@ -11,9 +11,11 @@ from .answer import excerpt
 from .client import LLMClient
 from .index import TOP_K
 from .ingest import Chunk
-from .library import Library, LibraryError
+from .library import INDEXING, Library, LibraryError
 
 EMPTY = "The library is empty. Add a PDF: manual-assistant add FILE.pdf"
+PENDING = ("queued", "reading", "embedding")
+FINISH = "To finish indexing from the stored copies: manual-assistant add"
 
 
 def _plain(text: str) -> str:
@@ -30,9 +32,23 @@ def _progress(name: str, stage: str, done: int, total: int) -> None:
     say(f"  {name}: {stage} {done}/{total}", err=True, end="\n" if done == total else "\r")
 
 
-def _process(lib: Library) -> None:
+def _process(lib: Library) -> str:
     if reason := lib.process(_progress):
         say(reason, err=True)
+    return reason
+
+
+def _pending(lib: Library) -> bool:
+    """Name the command that finishes indexing: ask and search never index, so they stay fast.
+    The library's note says which documents are left out. True if some are not ready."""
+    model = lib.settings().embed_model  # first: it may store the default that documents() reads
+    docs = lib.documents()
+    pending = any(d.status in PENDING for d in docs)
+    if pending or (
+        model and any(d.status == "ready" and d.chunks and not d.embedded for d in docs)
+    ):
+        say(FINISH, err=True)
+    return pending
 
 
 def _passages(chunks: list[Chunk], text: str) -> None:
@@ -50,8 +66,12 @@ def _parser() -> argparse.ArgumentParser:
         help="library folder (default: MANUAL_ASSISTANT_DATA, else per user)",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    add = commands.add_parser("add", help="add PDFs; a new file under an existing name replaces it")
-    add.add_argument("files", nargs="+", metavar="FILE")
+    add = commands.add_parser(
+        "add",
+        help="add PDFs; a new file under an existing name replaces it. With no files, finish "
+        "indexing: read again what needs it and build missing vectors",
+    )
+    add.add_argument("files", nargs="*", metavar="FILE")
     commands.add_parser("list", help="the documents and the data folder")
     remove = commands.add_parser("remove", help="remove documents by name")
     remove.add_argument("names", nargs="+", metavar="NAME")
@@ -69,6 +89,7 @@ def _parser() -> argparse.ArgumentParser:
     settings.add_argument("--embed-model", metavar="M", help='"none" unsets it')
     settings.add_argument("--ollama-url", metavar="URL")
     settings.add_argument("--context-tokens", type=int, metavar="N")
+    settings.add_argument("--max-pages", type=int, metavar="N", help="pages read per PDF; 0 = all")
     serve = commands.add_parser("serve", help="the app in your browser, on this computer only")
     serve.add_argument("--no-browser", action="store_true", help="do not open a browser")
     return parser
@@ -129,13 +150,13 @@ def _run(lib: Library, args: argparse.Namespace) -> int:
         if not lib.documents():
             say(EMPTY, err=True)
             return 1
-        _process(lib)
+        pending = _pending(lib)
 
     if args.command == "search":
         found = lib.search(args.query, k=args.k)
         if found.note:
             say(found.note)
-        if not found.chunks:
+        if not found.chunks and not pending:
             say("No passage matches. Try other words.")
         _passages(found.chunks, args.query)
         return 0
@@ -145,7 +166,8 @@ def _run(lib: Library, args: argparse.Namespace) -> int:
         if result.note:
             say(result.note + "\n")
         if not result.answer:
-            say(result.message)
+            if result.message != INDEXING:  # _pending() said it, with the command line's fix
+                say(result.message)
             _passages(result.retrieved, args.question)
             return 0 if result.id else 1
         say(result.answer)
@@ -165,29 +187,32 @@ def _settings(lib: Library, args: argparse.Namespace) -> int:
         "embed_model": args.embed_model,
         "ollama_url": args.ollama_url,
         "context_tokens": args.context_tokens,
+        "max_pages": args.max_pages,
     }
     if any(v is not None for v in changes.values()):
         lib.set_settings(**{k: "" if v == "none" else v for k, v in changes.items()})
-        _process(lib)  # a new embedding model needs vectors
+        _process(lib)  # a new embedding model needs vectors; a new page limit, a new reading
     s = lib.settings()
     say(f"Data folder: {lib.data}")
     say(f"Chat model: {s.chat_model or '(none)'}")
     say(f"Embedding model: {s.embed_model or '(none)'}")
     say(f"Ollama: {s.ollama_url}")
     say(f"Context: {s.context_tokens} tokens")
+    say(f"Page limit: {f'{s.max_pages} pages' if s.max_pages else 'none'}")
     return 0
 
 
 def _add(lib: Library, files: list[str]) -> int:
+    if not files:  # what ask and search leave: re-reads (a new chunker) and missing vectors
+        return 1 if _process(lib) else 0
     before = {d.name: d.sha256 for d in lib.documents() if d.status != "failed"}
     added = 0
     for file in files:
         try:
-            data = Path(file).read_bytes()
+            info = lib.add(Path(file), file, _progress)
         except OSError as exc:
             say(f"{file}: refused: {exc.strerror or exc}. Check the path.")
             continue
-        info = lib.add(data, file, _progress)
         if info.status == "failed":
             say(f"{info.name}: refused: {info.error}")
             continue

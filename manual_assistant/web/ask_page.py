@@ -16,6 +16,7 @@ from starlette.responses import Response
 from ..answer import excerpt
 from ..library import Answer, Library
 from .core import Setup, locked, render, setup_state, templates
+from .library_page import WORKING
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -49,8 +50,13 @@ class Job:
         self.stage = name
 
 
-def _empty(lib: Library) -> bool:
-    return not any(d.chunks for d in lib.documents() if d.status in ("ready", "embedding"))
+def _empty(lib: Library) -> str:
+    """What the page says instead of asking: "indexing" or "empty"; or "" when a document
+    can be searched. Only ready ones are: a document joins search when it is indexed."""
+    docs = lib.documents()
+    if any(d.chunks for d in docs if d.status == "ready"):
+        return ""
+    return "indexing" if any(d.status in WORKING for d in docs) else "empty"
 
 
 def _answer(state: State, job: Job) -> None:
@@ -69,7 +75,7 @@ def ask_page(request: Request, job: str | None = None) -> Response:
     if job is not None:
         found = request.app.state.jobs.get(job)
         setup = found.setup if found else None
-        return render(request, "ask.html", job=found, job_id=job, setup=setup, empty=False)
+        return render(request, "ask.html", job=found, job_id=job, setup=setup, empty="")
     with locked(request) as lib:
         setup, empty = setup_state(lib), _empty(lib)
     return render(request, "ask.html", job=None, job_id="", setup=setup, empty=empty)
@@ -89,7 +95,7 @@ def start(request: Request, question: str = Form("")) -> Response:
             while len(state.jobs) > KEEP_JOBS:
                 del state.jobs[next(iter(state.jobs))]  # the oldest; dicts keep order
     if empty:
-        return render(request, "ask.html", job=None, job_id="", setup=setup, empty=True)
+        return render(request, "ask.html", job=None, job_id="", setup=setup, empty=empty)
     threading.Thread(target=_answer, args=(state, job), name="ask", daemon=True).start()
     return RedirectResponse(f"/?job={job_id}", 303)
 

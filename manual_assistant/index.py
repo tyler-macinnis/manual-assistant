@@ -11,8 +11,9 @@ from array import array
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
-from operator import mul
 from pathlib import Path
+
+import numpy as np
 
 from .client import LLMClient
 from .ingest import CHUNKER_VERSION, Chunk, Document, Progress, read_pdf
@@ -75,16 +76,24 @@ class Index:
     """Searches chunks by keyword, by embedding, or both fused.
 
     Without vectors only keyword search is available, and "hybrid" means keyword.
+    vectors is one unit vector per chunk: a float32 matrix, or rows of numbers.
     """
 
     def __init__(
         self,
         chunks: list[Chunk],
-        vectors: list[array] | None = None,
-        embed_query: Callable[[str], array] | None = None,
+        vectors: np.ndarray | Sequence[Sequence[float]] | None = None,
+        embed_query: Callable[[str], Sequence[float]] | None = None,
     ) -> None:
         self.chunks = chunks
-        self.vectors = vectors
+        self.vectors = None
+        if vectors is not None:
+            matrix = np.asarray(vectors, dtype=np.float32)
+            if matrix.size == 0 and not chunks:
+                matrix = matrix.reshape(0, 0)
+            if matrix.ndim != 2 or len(matrix) != len(chunks):
+                raise ValueError(f"{len(chunks)} chunks need one vector each, not {matrix.shape}")
+            self.vectors = matrix
         self.embed_query = embed_query
         self._text = [f"{c.path}\n{c.text}" for c in chunks]
         counts = [Counter(tokenize(text)) for text in self._text]
@@ -147,9 +156,12 @@ class Index:
     def _by_embedding(self, query: str) -> list[int]:
         if self.vectors is None or self.embed_query is None:
             raise ValueError("this index was built without embeddings")
-        q = self.embed_query(query)
-        scores = [sum(map(mul, q, v)) for v in self.vectors]  # vectors are unit length
-        return sorted(range(len(scores)), key=lambda i: (-scores[i], i))[:RANK_DEPTH]
+        q = np.asarray(self.embed_query(query), dtype=np.float64)
+        # Not a matrix product: BLAS sums a row differently depending on where it sits, so equal
+        # rows (the same notice page in two documents) could score apart. Each float32 product is
+        # exact in float64, so this ranks as the Python loop did. Vectors are unit length.
+        scores = (self.vectors * q).sum(axis=1)
+        return np.argsort(-scores, kind="stable")[:RANK_DEPTH].tolist()  # ties: lower index first
 
 
 def _fuse(rankings: list[list[int]]) -> list[int]:
@@ -221,17 +233,6 @@ class Cache:
         with self.db:
             self.db.execute("DELETE FROM docs WHERE name = ?", (name,))
             self.db.execute("DELETE FROM vectors WHERE sha NOT IN (SELECT sha FROM docs)")
-
-    def embedded(self, model: str) -> set[str]:
-        """The documents whose vectors for model vectors() would use without embedding."""
-        rows = self.db.execute(
-            # The same key and the same checks as vectors().
-            "SELECT v.sha FROM vectors v JOIN docs d ON d.sha = v.sha "
-            "WHERE v.model = ? AND v.version = ? AND d.version = ? AND v.dim > 0 "
-            "AND length(v.data) = json_array_length(d.chunks) * v.dim * 4",
-            (f"{model}|{prefixes(model)[1]}", CHUNKER_VERSION, CHUNKER_VERSION),
-        )
-        return {sha for (sha,) in rows}
 
     def vectors(
         self, doc: Document, model: str, client: LLMClient, progress: Progress | None = None

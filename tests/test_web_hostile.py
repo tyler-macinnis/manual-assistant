@@ -1,7 +1,9 @@
 """Hostile text from a PDF, the model or Ollama, on every page: escaped, never run, never
 fetched, and inside hx-disable so htmx ignores it. The port of the Streamlit page's test."""
 
+import hashlib
 import json
+import re
 import threading
 import time
 from html.parser import HTMLParser
@@ -168,3 +170,27 @@ def test_hostile_text_is_escaped_and_inert_on_every_page(tmp_path, fail, placed)
 
     for text in placed:  # each hostile text did reach a page, so the checks above saw it
         assert text in shown, text
+
+
+def test_a_hostile_upload_name_names_no_file(tmp_path, monkeypatch):
+    seen = []
+    original = core.Indexer.add
+
+    def spy(self, filename, source):
+        seen.append(source.name)  # the upload's own file, before the job deletes it
+        original(self, filename, source)
+
+    monkeypatch.setattr(core.Indexer, "add", spy)
+    with make_app(tmp_path) as app:
+        browser(app).post(
+            "/library/upload", files=[("files", (FILENAME, MANUAL, "application/pdf"))]
+        )
+        app.state.indexer.wait()
+        assert [d.name for d in app.state.lib.documents()] == [NAME]
+    data = tmp_path / "data"
+    # Named by mkstemp, then by the file's hash: never by the uploaded name.
+    (upload,) = seen
+    assert re.fullmatch(r"tmp\w+\.pdf", upload) and list((data / "uploads").iterdir()) == []
+    assert [p.name for p in (data / "pdfs").iterdir()] == [
+        hashlib.sha256(MANUAL).hexdigest() + ".pdf"
+    ]
