@@ -102,7 +102,7 @@ def test_base_page_shell():
     (body,) = [a for t, a in tags if t == "body"]
     assert json.loads(body["hx-headers"]) == {"X-CSRF-Token": "TOKEN"}
     assert [a["src"] for t, a in tags if t == "script"] == ["/static/htmx.min.js"]
-    assert [a["href"] for t, a in tags if t == "link"] == ["/static/app.css"]
+    assert [a["href"] for t, a in tags if t == "link"] == ["/static/app.css", "/static/icon.ico"]
     assert ("a", {"class": "skip", "href": "#main"}) in tags
     assert ("main", {"id": "main"}) in tags
     assert ("a", {"href": "/library", "aria-current": "page"}) in tags
@@ -172,7 +172,7 @@ SCRIPT_TAGS = {  # template -> its one script tag; no other template has one, no
 @pytest.mark.parametrize("path", TEMPLATES, ids=lambda p: p.name)
 def test_template_lint(path):
     text = path.read_text(encoding="utf-8")
-    for match in re.finditer(r"<script\b[^>]*>", text):
+    for match in re.finditer(r"<script\b[^>]*>", text, re.IGNORECASE):
         assert match.group() == SCRIPT_TAGS.get(path.name), path.name
     # A value in an attribute is double-quoted, so text cannot end the attribute; the one
     # exception is hx-headers, whose JSON (by tojson) has its quotes escaped.

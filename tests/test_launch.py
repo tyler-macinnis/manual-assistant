@@ -1,4 +1,4 @@
-"""The zip's launcher: a failed double-click keeps its window open; a command line never waits."""
+"""The exe's launcher: a failed double-click keeps its window open; a command line never waits."""
 
 import builtins
 import runpy

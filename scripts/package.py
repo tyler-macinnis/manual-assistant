@@ -1,9 +1,9 @@
-"""Build the Windows zip, check it with the frozen self-test, and build the wheel, into dist/:
+"""Build the Windows exe, check it with the frozen self-test, and build the wheel, into dist/:
 
     pip install -e ".[dev,bundle]"
     python scripts/package.py
 
-dist/ then holds manual-assistant-VERSION-windows.zip, the wheel and SHA256SUMS.txt.
+dist/ then holds manual-assistant-VERSION.exe, the wheel and SHA256SUMS.txt.
 The CI windows job, the release workflow and a local build all run this one script.
 """
 
@@ -26,13 +26,13 @@ from manual_assistant import __version__ as VERSION  # noqa: E402
 
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
-BUNDLE = BUILD / "bundle" / "manual-assistant"
+EXE = BUILD / "bundle" / "manual-assistant.exe"
 
 
 def _check() -> None:
     """Refuse a build whose version would not match its tag, its metadata or its changelog."""
     if sys.platform != "win32":
-        sys.exit("The zip is a Windows build: run scripts/package.py on Windows.")
+        sys.exit("The exe is a Windows build: run scripts/package.py on Windows.")
     try:
         installed = importlib.metadata.version("manual-assistant")
     except importlib.metadata.PackageNotFoundError:
@@ -59,8 +59,7 @@ def _selftest() -> None:
     windows = os.environ["SYSTEMROOT"]
     # Only Windows on PATH: a DLL missing from the bundle must not load from this Python.
     env = dict(os.environ, PATH=f"{windows}\\System32;{windows}")
-    exe = BUNDLE / "manual-assistant.exe"
-    code = subprocess.run([str(exe), "selftest"], env=env, timeout=600).returncode
+    code = subprocess.run([str(EXE), "selftest"], env=env, timeout=600).returncode
     if code:
         sys.exit(f"The frozen self-test failed with exit code {code}: see its output above.")
 
@@ -73,7 +72,7 @@ def _sha256(path: Path) -> str:
 def main() -> None:
     _check()
     start = time.monotonic()
-    shutil.rmtree(BUILD, ignore_errors=True)  # never zip what an earlier build left behind
+    shutil.rmtree(BUILD, ignore_errors=True)  # never ship what an earlier build left behind
     subprocess.run(
         [
             sys.executable,
@@ -86,14 +85,8 @@ def main() -> None:
     )
     _selftest()
 
-    shutil.copyfile(ROOT / "LICENSE", BUNDLE / "LICENSE.txt")
-    shutil.copyfile(
-        Path(sys.base_prefix) / "LICENSE.txt", BUNDLE / "_internal" / "python-LICENSE.txt"
-    )
-    # The files sit at the zip's root, so Windows' "Extract All" makes the one folder.
-    archive = Path(
-        shutil.make_archive(str(DIST / f"manual-assistant-{VERSION}-windows"), "zip", BUNDLE)
-    )
+    DIST.mkdir(exist_ok=True)
+    app = Path(shutil.copyfile(EXE, DIST / f"manual-assistant-{VERSION}.exe"))
     subprocess.run(
         [sys.executable, "-m", "pip", "wheel", ".", "--no-deps", "-w", str(DIST)],
         check=True,
@@ -101,10 +94,10 @@ def main() -> None:
     )
     wheel = DIST / f"manual_assistant-{VERSION}-py3-none-any.whl"
     # The binaries are not code-signed, so the checksums are how a download is checked.
-    sums = "".join(f"{_sha256(p)}  {p.name}\n" for p in (archive, wheel))
+    sums = "".join(f"{_sha256(p)}  {p.name}\n" for p in (app, wheel))
     (DIST / "SHA256SUMS.txt").write_bytes(sums.encode())
     print(
-        f"Built {archive.name} ({archive.stat().st_size / 1e6:.0f} MB) and {wheel.name} "
+        f"Built {app.name} ({app.stat().st_size / 1e6:.0f} MB) and {wheel.name} "
         f"in {time.monotonic() - start:.0f} s."
     )
 

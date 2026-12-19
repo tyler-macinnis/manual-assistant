@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A local question-answering app over technical PDFs. It answers only from the loaded
 documents, cites document and page, and declines when the documents do not cover the question.
-Models run through a local Ollama server. It ships as a Windows zip (a PyInstaller one-folder
+Models run through a local Ollama server. It ships as a Windows exe (a PyInstaller one-file
 build) and installs with pipx or uv. The README is for users and stays short (install, models, use, data,
 limits); `docs/DEVELOPMENT.md` holds how it works and the published eval numbers; `CHANGELOG.md` lists what each version changed and `SECURITY.md` the
 threat model.
@@ -33,7 +33,7 @@ python scripts/benchmark.py           # times 2,000 pages in a temp folder; no m
 manual-assistant settings --chat-model qwen2.5:7b   # "none" unsets a model
 manual-assistant selftest             # the app from upload to cited answer, stand-in model
 manual-assistant --version
-python scripts/package.py             # Windows only: zip, frozen self-test, wheel, SHA256SUMS
+python scripts/package.py             # Windows only: exe, frozen self-test, wheel, SHA256SUMS
 # --data DIR (before the command) or MANUAL_ASSISTANT_DATA picks the data folder;
 # python -m manual_assistant works the same
 
@@ -93,12 +93,12 @@ worker, then the app on a temporary folder with a built-in stand-in model, from 
 cited answer; it opens no data folder), and `pdfgen.py`, which builds small PDFs in memory for
 the self-test and the tests. `__init__.py` holds `__version__`.
 
-Packaging: `packaging/launch.py` is the zip's entry point (a double-click runs `serve`; on an
+Packaging: `packaging/launch.py` is the exe's entry point (a double-click runs `serve`; on an
 error it waits for Enter), `packaging/manual-assistant.spec` the PyInstaller build, and
 `scripts/package.py` the one build script for CI, the release and a local build. Workflows:
 `.github/workflows/ci.yml` (on pull requests and main, two jobs: `ubuntu` runs lint, the tests on
 Python 3.12 and the keyword-recall check on the pinned ST documents; `windows` runs the tests on
-3.14 and builds the zip as a release does) and
+3.14 and builds the exe as a release does) and
 `release.yml` (on a `v*` tag).
 
 The library opens `library.sqlite` through `Cache` (its `docs` table holds the chunks; vectors are

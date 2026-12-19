@@ -1,4 +1,4 @@
-"""The packaged self-test, run from the command line as the zip's build runs it."""
+"""The packaged self-test, run from the command line as the exe's build runs it."""
 
 import pytest
 

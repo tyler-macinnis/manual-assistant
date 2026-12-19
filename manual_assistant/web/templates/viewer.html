@@ -4,6 +4,7 @@
    attributes hold only page numbers. #}
 {% block title %}Source - Manual assistant{% endblock %}
 {% block scripts %}<script type="module" src="/static/viewer.js"></script>{% endblock %}
+{% block icon %}{% endblock %}{# VIEWER_CSP allows no images #}
 {% block body_attrs %}{% endblock %}
 {% block content %}
 <div id="viewer" hx-disable data-first="{{ c.page_start|int }}" data-last="{{ c.page_end|int }}">

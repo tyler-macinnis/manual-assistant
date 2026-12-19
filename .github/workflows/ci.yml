@@ -53,9 +53,9 @@ jobs:
       - if: steps.fetch.outputs.available == 'true'
         run: python evals/run_evals.py keyword-check
 
-  # The newest Python, on Windows, built the way the release builds it: the tests, then the zip
+  # The newest Python, on Windows, built the way the release builds it: the tests, then the exe
   # with its frozen self-test, so a module missing from the bundle fails here. Nothing is
-  # published: the zip is a 7-day artifact.
+  # published: the exe is a 7-day artifact.
   windows:
     runs-on: windows-latest
     steps:
@@ -74,7 +74,7 @@ jobs:
       - run: python scripts/package.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-zip
-          path: dist/*.zip
+          name: windows-exe
+          path: dist/*.exe
           retention-days: 7
           if-no-files-found: error

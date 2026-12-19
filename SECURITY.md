@@ -84,10 +84,10 @@ Nothing is encrypted; anyone who can read the folder can read your documents and
 Removing a document deletes its PDF, chunks and vectors, but History keeps the answers that
 quote it. Removing the app leaves the folder; delete it to remove the library.
 
-## The Windows zip
+## The Windows exe
 
-The zip and its `manual-assistant.exe` are not code-signed. Each release lists the SHA-256 of
+The exe is not code-signed. Each release lists the SHA-256 of
 its files in `SHA256SUMS.txt`; compare it with `Get-FileHash` before running the app. The
 release is built and published by GitHub Actions from the tagged commit: the build job runs
-the tests, builds the zip and runs its self-test with a read-only token, and only the separate
+the tests, builds the exe and runs its self-test with a read-only token, and only the separate
 publish job, which checks out and runs no repository code, may write to the release.
