@@ -96,8 +96,9 @@ the self-test and the tests. `__init__.py` holds `__version__`.
 Packaging: `packaging/launch.py` is the zip's entry point (a double-click runs `serve`; on an
 error it waits for Enter), `packaging/manual-assistant.spec` the PyInstaller build, and
 `scripts/package.py` the one build script for CI, the release and a local build. Workflows:
-`.github/workflows/ci.yml` (lint, tests on Ubuntu and Windows, the `windows-zip` job, and the
-keyword-recall check on the pinned ST documents) and
+`.github/workflows/ci.yml` (on pull requests and main, two jobs: `ubuntu` runs lint, the tests on
+Python 3.12 and the keyword-recall check on the pinned ST documents; `windows` runs the tests on
+3.14 and builds the zip as a release does) and
 `release.yml` (on a `v*` tag).
 
 The library opens `library.sqlite` through `Cache` (its `docs` table holds the chunks; vectors are

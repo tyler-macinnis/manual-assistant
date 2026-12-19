@@ -1,14 +1,24 @@
 name: CI
 
+# Pull requests and main only: a push to a PR branch would otherwise run twice, and a tag is
+# checked by the release workflow. Run it by hand from the Actions tab for any other branch.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# A new push to a pull request cancels its older run; every commit on main keeps its result.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  lint:
+  # The lowest supported Python, on Linux.
+  ubuntu:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -18,61 +28,12 @@ jobs:
       - run: pip install -e ".[dev]"  # the ruff version comes from pyproject.toml
       - run: ruff check .
       - run: ruff format --check .
-
-  tests:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false  # a Windows failure must not hide the Ubuntu results, or the reverse
-      matrix:
-        os: [ubuntu-latest]
-        python-version: ["3.12", "3.14"]
-        include:
-          - os: windows-latest
-            python-version: "3.14"
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
       # The source viewer's browser test; Playwright comes from the dev extra.
       - run: python -m playwright install --with-deps --only-shell chromium
       - run: pytest
         env:
           REQUIRE_BROWSER: "1"  # a missing browser fails the build instead of skipping
-
-  # Builds the Windows zip the way a release does, and runs its frozen self-test, so a module
-  # missing from the bundle fails here. Nothing is published: the zip is a 7-day artifact.
-  windows-zip:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.14"
-      - run: pip install ".[bundle]"  # not editable, so the wheel's package data is tested too
-      - run: manual-assistant selftest
-      - run: python scripts/package.py
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-zip
-          path: dist/*.zip
-          retention-days: 7
-          if-no-files-found: error
-
-  # Downloads the pinned ST documents (never committed) and verifies their hashes.
-  st-docs:
-    runs-on: ubuntu-latest
-    outputs:
-      available: ${{ steps.fetch.outputs.available }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-      - run: pip install pypdf
+      # The pinned ST documents (never committed), their hashes verified, for the keyword check.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: data/docs
@@ -89,21 +50,31 @@ jobs:
           else
             exit "$code"  # a document differs from its pin: that is a real failure
           fi
+      - if: steps.fetch.outputs.available == 'true'
+        run: python evals/run_evals.py keyword-check
 
-  # Shows as "skipped" when st.com was unreachable, instead of failing.
-  retrieval-check:
-    needs: st-docs
-    if: needs.st-docs.outputs.available == 'true'
-    runs-on: ubuntu-latest
+  # The newest Python, on Windows, built the way the release builds it: the tests, then the zip
+  # with its frozen self-test, so a module missing from the bundle fails here. Nothing is
+  # published: the zip is a 7-day artifact.
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.12"
-      - run: pip install .  # the reading code's own dependencies, pdfplumber included
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+          python-version: "3.14"
+      - run: pip install ".[dev,bundle]"  # not editable, so the wheel's package data is tested too
+      - run: python -m playwright install --only-shell chromium
+      - run: pytest
+        env:
+          REQUIRE_BROWSER: "1"
+      - run: manual-assistant selftest
+      - run: python scripts/package.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: data/docs
-          key: st-docs-${{ hashFiles('docs.json') }}
-      - run: python scripts/fetch_docs.py  # from the cache; verifies the hashes again
-      - run: python evals/run_evals.py keyword-check
+          name: windows-zip
+          path: dist/*.zip
+          retention-days: 7
+          if-no-files-found: error

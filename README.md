@@ -12,10 +12,11 @@ unless you point it at an Ollama on another one.
 
 ## Install
 
-**Windows:** download `manual-assistant-0.2.0-windows.zip` from
-[Releases](https://github.com/tyler-macinnis/manual-assistant/releases), right-click it,
-**Extract All**, and double-click `manual-assistant.exe` in the folder it makes. The app
-opens in your browser. There is no installer and no admin rights are needed.
+**Windows:** open the
+[latest release](https://github.com/tyler-macinnis/manual-assistant/releases/latest), download
+the `manual-assistant-<version>-windows.zip` under **Assets**, right-click it, **Extract All**,
+and double-click `manual-assistant.exe` in the folder it makes. The app opens in your browser.
+There is no installer and no admin rights are needed.
 
 The zip is not code-signed, so Windows warns about it: on "Windows protected your PC", click
 **More info**, then **Run anyway**. If Smart App Control blocks it, use the install below.
@@ -25,11 +26,11 @@ A console window stays open while the app runs; close it to stop the app.
 **macOS, Linux, or Windows with Python 3.12 or newer:**
 
 ```powershell
-pipx install git+https://github.com/tyler-macinnis/manual-assistant@v0.2.0
+pipx install git+https://github.com/tyler-macinnis/manual-assistant
 manual-assistant serve
 ```
 
-(`uv tool install` works the same way.)
+This installs the current `main` branch. `uv tool install` works the same way.
 
 ## Set up the models
 
@@ -68,9 +69,9 @@ Your documents, settings and history are kept in one folder:
 | macOS | `~/Library/Application Support/manual-assistant` |
 | Linux | `~/.local/share/manual-assistant` |
 
-- **Upgrade:** close the app, extract the new zip to a new folder, and start it from there.
-  Your library stays. Before an upgrade changes the library's format, a copy is saved in
-  `backups` in that folder.
+- **Upgrade:** close the app, extract the new zip to a new folder, and start it from there
+  (with pipx: `pipx reinstall manual-assistant`). Your library stays. Before an upgrade changes
+  the library's format, a copy is saved in `backups` in that folder.
 - **Uninstall:** delete the app folder (or `pipx uninstall manual-assistant`). Delete the data
   folder too to remove your library.
 
@@ -92,7 +93,7 @@ manual-assistant --help
   read as loose text, so that is where wrong answers are most likely.
 - Revision-history and contents pages are not indexed.
 - The library is held in memory and is sized for a few thousand pages.
-- The Windows zip is unsigned and about 57 MB.
+- The Windows zip is not code-signed.
 
 How the app works, how its models were evaluated, and how to build it:
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Security: [SECURITY.md](SECURITY.md). Changes:
