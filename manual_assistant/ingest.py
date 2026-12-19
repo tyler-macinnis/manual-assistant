@@ -5,30 +5,40 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+import os
 import re
 from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
-from itertools import pairwise
+from itertools import islice, pairwise
+from multiprocessing import get_context
 from pathlib import Path
 
 from pypdf import PdfReader
 
 # pypdf warns about fonts it cannot fully decode on nearly every page.
 logging.getLogger("pypdf").setLevel(logging.ERROR)
+logging.getLogger("pdfminer").setLevel(logging.ERROR)  # pdfplumber's parser, the same
 
 CHUNK_CHARS = 1500  # target size when a section has to be split
 WHOLE_CHARS = 2400  # a section (often a table) up to this size stays in one chunk
 OVERLAP_LINES = 2
 MIN_HEADINGS = 3  # fewer heading-like lines than this is not a structure
-CHUNKER_VERSION = 2  # bump when chunking changes, so cached chunks are rebuilt
+CHUNKER_VERSION = 4  # bump when chunking changes, so cached chunks are rebuilt
+TABLE_WORKERS = min(4, os.cpu_count() or 1)  # processes that find tables; 0 = this process
+POOL_PAGES = 16  # a shorter document is read in this process: starting workers costs more
 
 # "5.3.2 Operating conditions", but not a sentence or a contents line with a page number.
 HEADING = re.compile(r"^\d+(\.\d+){0,3}\s+[A-Z][^.]{2,70}(?<!\d)$")
 CONTENTS_LINE = re.compile(r"(\.\s?){5,}\s*\d+$")  # "2.1 Core ........ 5"
+# ST's "Table 7. Pin definitions", TI's "Table 2-1. Pin attributes"; not "Table 5 shows".
+CAPTION = re.compile(r"^Table\s+\d+(?:-\d+)?\.\s")
 
 Line = tuple[int, str]  # (1-based page number, text)
 Progress = Callable[[int, int], None]
+Table = tuple[str, str, list[str]]  # caption ("" if none), header, rows; cells joined by " | "
 
 
 class NoTextLayer(Exception):
@@ -75,41 +85,83 @@ def doc_name(filename: str) -> str:
 
 
 def read_pdf(
-    source: bytes | Path, name: str, progress: Progress | None = None, max_pages: int = 0
+    source: bytes | Path,
+    name: str,
+    progress: Progress | None = None,
+    max_pages: int = 0,
+    tables: bool = True,
 ) -> Document:
     """Split a PDF, given as bytes or a path, into chunks. Reads only the first max_pages
-    pages when that is above 0.
+    pages when that is above 0. With tables, ruled tables on pages with a "Table N." caption
+    are read with pdfplumber, one row per line; pypdf reads all other text.
 
     Raises NoTextLayer for a scan and ValueError for a file pypdf cannot read.
     """
+    pool: ProcessPoolExecutor | None = None
+    pending: dict[int, Future | None] = {}  # page index -> its tables; None: find them here
+    queue: list[int] = []  # caption pages not yet handed to the pool
     try:
-        if isinstance(source, bytes):
-            sha = hashlib.sha256(source).hexdigest()
-            reader = PdfReader(io.BytesIO(source))
-        else:
-            with open(source, "rb") as file:
-                sha = hashlib.file_digest(file, "sha256").hexdigest()
-            reader = PdfReader(source)
-        total = len(reader.pages)
-        count = min(total, max_pages) if max_pages > 0 else total
-        pages = []
-        for i in range(count):
-            pages.append(reader.pages[i].extract_text() or "")
-            if progress:
-                progress(i + 1, count)
-    except Exception as exc:  # pypdf raises many types for damaged or encrypted files
-        raise ValueError(f"{name} could not be read as a PDF: {exc}") from exc
+        try:
+            if isinstance(source, bytes):
+                sha = hashlib.sha256(source).hexdigest()
+                reader = PdfReader(io.BytesIO(source))
+            else:
+                with open(source, "rb") as file:
+                    sha = hashlib.file_digest(file, "sha256").hexdigest()
+                reader = PdfReader(source)
+            total = len(reader.pages)
+            count = min(total, max_pages) if max_pages > 0 else total
+            pages = []
+            for i in range(count):
+                pages.append(reader.pages[i].extract_text() or "")
+                if tables and any(CAPTION.match(line.strip()) for line in pages[i].splitlines()):
+                    if pool is None and TABLE_WORKERS and count > POOL_PAGES:
+                        # spawn, not fork, on every OS: the app reads on a thread.
+                        pool = ProcessPoolExecutor(
+                            TABLE_WORKERS,
+                            mp_context=get_context("spawn"),
+                            initializer=_open_tables,
+                            initargs=(source,),
+                        )
+                    queue.append(i)
+                _feed(pool, queue, pending)  # every page: workers find tables while pypdf reads
+                if progress:
+                    progress(i + 1, count)
+        except Exception as exc:  # pypdf raises many types for damaged or encrypted files
+            raise ValueError(f"{name} could not be read as a PDF: {exc}") from exc
 
-    warnings = []
-    if count < total:
-        warnings.append(f"{name} has {total} pages; only the first {count} were indexed.")
-    if sum(len(p.strip()) for p in pages) < 20 * len(pages):
-        raise NoTextLayer(
-            f"{name} has no text layer (it looks like a scan), so it cannot be "
-            "indexed. OCR is out of scope."
+        warnings = []
+        if count < total:
+            warnings.append(f"{name} has {total} pages; only the first {count} were indexed.")
+        if sum(len(p.strip()) for p in pages) < 20 * len(pages):
+            raise NoTextLayer(
+                f"{name} has no text layer (it looks like a scan), so it cannot be "
+                "indexed. OCR is out of scope."
+            )
+        found, errors = _find_tables(source, pool, queue, pending)
+    finally:
+        if pool:
+            pool.shutdown(wait=True, cancel_futures=True)
+
+    if errors:
+        first = min(errors)
+        warnings.append(
+            f"Tables on {len(errors)} page(s) of {name}, from page {first + 1}, could not be "
+            f"read ({errors[first]}); that text is indexed without them. A newer version may "
+            "read them: after updating, remove it and add it again."
         )
-
-    lines = _body_lines(pages)
+    merged = list(pages)
+    page_tables: dict[int, list[Table]] = {}  # page number -> its tables as merged
+    for i, raw in sorted(found.items()):
+        merged[i], page_tables[i + 1] = _merge(pages[i], raw)
+    keep = {
+        (page, line)
+        for page, merged_tables in page_tables.items()
+        for caption, header, rows in merged_tables
+        for line in (caption, header, *rows)
+    }
+    lines = _body_lines(pages, merged, keep)
+    repeat = _table_heads(lines, page_tables)
     first_line: dict[int, int] = {}  # page -> index of its first line
     for index, (page, _) in enumerate(lines):
         first_line.setdefault(page, index)
@@ -136,7 +188,8 @@ def read_pdf(
             continue  # a heading directly followed by its first subsection
         if "revision history" in path.lower():
             continue  # it names every section that ever changed, so it matches every search
-        for part in _split(section):
+        table_heads = {i - start: repeat[i] for i in range(start, end) if i in repeat}
+        for part in _split(section, table_heads):
             # A contents page repeats every heading, so it would match every search.
             if sum(bool(CONTENTS_LINE.search(text)) for _, text in part) * 2 >= len(part):
                 continue
@@ -154,13 +207,20 @@ def read_pdf(
     return Document(name, sha, count, chunks, warnings)
 
 
-def _body_lines(pages: list[str]) -> list[Line]:
+def _body_lines(
+    pages: list[str], merged: list[str] | None = None, keep: set[Line] | frozenset = frozenset()
+) -> list[Line]:
     """Every non-empty line with its page, minus running headers and footers.
 
     A header left in would end the previous section one page late, since it
-    comes before the next page's first heading.
+    comes before the next page's first heading. Running headers are found in the pages as
+    pypdf read them; the lines returned are from `merged` (the pages with their tables) when
+    given, and a line in `keep`, such as a table caption repeated on each page, is never
+    dropped.
     """
-    per_page = [[line.strip() for line in text.splitlines() if line.strip()] for text in pages]
+
+    def split(texts: list[str]) -> list[list[str]]:
+        return [[line.strip() for line in text.splitlines() if line.strip()] for text in texts]
 
     def edges(rows: list[str]) -> set[int]:
         return set(range(min(3, len(rows)))) | set(range(max(0, len(rows) - 2), len(rows)))
@@ -168,14 +228,203 @@ def _body_lines(pages: list[str]) -> list[Line]:
     def key(line: str) -> str:
         return re.sub(r"\d+", "#", line)  # "DS8626 Rev 12 14/206" on every page
 
-    seen = Counter(key(rows[i]) for rows in per_page for i in edges(rows))
+    seen = Counter(key(rows[i]) for rows in split(pages) for i in edges(rows))
     repeated = {k for k, n in seen.items() if len(pages) >= 4 and n >= 0.3 * len(pages)}
     return [
         (number, line)
-        for number, rows in enumerate(per_page, 1)
+        for number, rows in enumerate(split(merged or pages), 1)
         for i, line in enumerate(rows)
-        if not (i in edges(rows) and key(line) in repeated)
+        if (number, line) in keep or not (i in edges(rows) and key(line) in repeated)
     ]
+
+
+_worker_pdf = None  # the PDF a table worker process opened, once
+
+
+def _open_tables(source: bytes | Path) -> None:
+    """Start a table worker: it opens the PDF once for all the pages it is given."""
+    global _worker_pdf
+    import pdfplumber  # here, not at the top: it adds about 0.3 s to every command start
+
+    _worker_pdf = pdfplumber.open(io.BytesIO(source) if isinstance(source, bytes) else source)
+
+
+def _worker_tables(index: int) -> list[list[list[str | None]]]:
+    return _page_tables(_worker_pdf, index)
+
+
+def _feed(pool: ProcessPoolExecutor | None, queue: list[int], pending: dict) -> None:
+    """Hand queued pages to the pool, two per worker at a time: closing the app waits for the
+    pages in flight, so it must not be every caption page of a long document."""
+    recent = islice(reversed(pending.values()), 2 * TABLE_WORKERS)  # older ones finished first
+    busy = sum(future is not None and not future.done() for future in recent)
+    while queue and (pool is None or busy < 2 * TABLE_WORKERS):
+        index = queue.pop(0)
+        pending[index] = _submit(pool, index)
+        busy += 1
+
+
+def _submit(pool: ProcessPoolExecutor | None, index: int) -> Future | None:
+    if pool is None:
+        return None
+    try:
+        return pool.submit(_worker_tables, index)
+    except (RuntimeError, OSError):  # BrokenProcessPool is a RuntimeError
+        # A worker failed to start, or Python is shutting down: this process reads the page.
+        return None
+
+
+def _page_tables(pdf, index: int) -> list[list[list[str | None]]]:
+    """The rows of each table pdfplumber finds on one page; a merged cell is None."""
+    page = pdf.pages[index]
+    try:
+        # Rotated header text comes out reversed ("epyt niP") unless read bottom to top.
+        return [table.extract(char_dir_rotated="btt") for table in page.find_tables()]
+    finally:
+        page.close()  # frees the page's parsed objects, or a long document keeps them all
+
+
+def _find_tables(
+    source: bytes | Path,
+    pool: ProcessPoolExecutor | None,
+    queue: list[int],
+    pending: dict[int, Future | None],
+) -> tuple[dict[int, list], dict[int, Exception]]:
+    """Each page's tables, and the error for each page whose tables could not be read.
+
+    A worker that dies is not the page's fault, so its pages are read here instead. Running
+    out of memory or a missing pdfplumber stops the reading: the document can be read again.
+    """
+    found: dict[int, list] = {}
+    errors: dict[int, Exception] = {}
+    here = []
+    for index in [*pending, *queue]:
+        _feed(pool, queue, pending)  # a page is done: give its worker the next one
+        future = pending[index]
+        if future is None:
+            here.append(index)
+            continue
+        try:
+            found[index] = future.result()
+        except BrokenProcessPool:
+            here.append(index)
+        except Exception as exc:  # noqa: BLE001  pdfplumber failed on this page
+            errors[index] = _page_error(exc)
+    if not here:
+        return found, errors
+    import pdfplumber  # here, not at the top: it adds about 0.3 s to every command start
+
+    try:
+        with pdfplumber.open(io.BytesIO(source) if isinstance(source, bytes) else source) as pdf:
+            for index in here:
+                try:
+                    found[index] = _page_tables(pdf, index)
+                except Exception as exc:  # noqa: BLE001
+                    errors[index] = _page_error(exc)
+    except Exception as exc:  # noqa: BLE001  pdfplumber cannot open what pypdf read
+        errors.update(dict.fromkeys(set(here) - found.keys() - errors.keys(), _page_error(exc)))
+    return found, errors
+
+
+def _page_error(exc: Exception) -> Exception:
+    if isinstance(exc, (MemoryError, ImportError)):
+        raise exc
+    return exc
+
+
+def _merge(text: str, tables: list[list[list[str | None]]]) -> tuple[str, list[Table]]:
+    """A page's text with each table pdfplumber found in place of pypdf's reading of it.
+
+    A pypdf line fits a table when its letters and digits all occur in the table's cells. The
+    table's reading is the longest unbroken run of fitting lines; it is replaced by the
+    caption, the header and one line per row. A table that matches fewer than two lines is
+    left out. Lines outside the run stay pypdf's.
+    """
+    found = []
+    for table in tables:
+        rows = [row for row in table if any(_cell(c) for c in row)]
+        if len(rows) >= 2 and len(rows[0]) >= 2:  # else a boxed note or a figure frame
+            found.append(rows)
+    lines = [(line.strip(), False) for line in text.splitlines() if line.strip()]  # (text, ours)
+    merged: list[Table] = []
+    for rows in found:
+        cells = _norm("".join(c or "" for row in rows for c in row))
+        letters = [_norm(line) for line, _ in lines]
+        fits = [not ours and n in cells for n, (_, ours) in zip(letters, lines, strict=True)]
+        covered = [fit and bool(n) for fit, n in zip(fits, letters, strict=True)]
+        # Runs of fitting lines of 4 or more characters, so a stray match elsewhere on the
+        # page, or another table sharing a row, is not taken. "-" fits any table: no break.
+        runs: list[list[int]] = [[]]
+        for i, n in enumerate(letters):
+            if not fits[i]:
+                runs.append([])
+            elif len(n) >= 4:
+                runs[-1].append(i)
+        strong = max(runs, key=len)
+        if len(strong) < 2:
+            continue
+        first, last = strong[0], strong[-1]
+        captions = [i for i, (line, ours) in enumerate(lines) if not ours and CAPTION.match(line)]
+        cap = next((i for i in reversed(captions) if i < first), -1)
+        if cap < 0 and captions and len(found) == 1:
+            cap = captions[0]  # pypdf can put the caption after the rows (DS8626 p. 51)
+        caption = lines[cap][0] if cap >= 0 else ""
+        header, body = _header(rows)
+        block = [(line, True) for line in [caption, header, *body] if line]
+        lines = (
+            [line for i, line in enumerate(lines[:first]) if i != cap]
+            + block
+            + [
+                line
+                for i, line in enumerate(lines)
+                if first <= i <= last and not covered[i] and i != cap
+            ]
+            + [line for i, line in enumerate(lines) if i > last and i != cap]
+        )
+        merged.append((caption, header, body))
+    return ("\n".join(line for line, _ in lines) if merged else text), merged
+
+
+def _cell(cell: str | None) -> str:
+    return " ".join((cell or "").split())
+
+
+def _header(rows: list[list[str | None]]) -> tuple[str, list[str]]:
+    """The header line and the data rows. A first row with merged cells (None) spans the
+    columns below it, so it is filled from the left and joined with the second row."""
+    top, rest = [_cell(c) for c in rows[0]], rows[1:]
+    if None in rows[0]:
+        for i, c in enumerate(rows[0]):
+            if c is None and i:
+                top[i] = top[i - 1]
+        top = [f"{a} {_cell(b)}".strip() for a, b in zip(top, rest[0], strict=True)]
+        rest = rest[1:]
+    # Stripped as the page's lines are, or an empty first or last cell leaves a space.
+    return " | ".join(top).strip(), [" | ".join(_cell(c) for c in row).strip() for row in rest]
+
+
+def _table_heads(lines: list[Line], tables: dict[int, list[Table]]) -> dict[int, list[Line]]:
+    """For each line that is a table row: its table's caption and header, to repeat at the
+    top of a piece that starts with that row."""
+    todo = {page: list(page_tables) for page, page_tables in tables.items()}
+    repeat: dict[int, list[Line]] = {}
+    head: list[Line] = []
+    rows: list[Line] = []  # the current table's rows still to find, in order
+    for i, line in enumerate(lines):
+        if rows and line == rows[0]:
+            repeat[i] = head
+            rows = rows[1:]
+            continue
+        rows = []
+        page, text = line
+        for table in todo.get(page, []):
+            caption, header, body = table
+            if text == header:
+                todo[page].remove(table)
+                head = [(page, caption)] * bool(caption) + [line]
+                rows = [(page, row) for row in body]
+                break
+    return repeat
 
 
 def _norm(text: str) -> str:
@@ -236,20 +485,35 @@ def _heading_heads(lines: list[Line]) -> list[tuple[int, str, str]]:
     return heads if len(heads) >= MIN_HEADINGS else []
 
 
-def _split(lines: list[Line]) -> list[list[Line]]:
-    """Keep a small section whole; cut a long one at line ends, with overlap."""
+def _split(lines: list[Line], repeat: dict[int, list[Line]] | None = None) -> list[list[Line]]:
+    """Keep a small section whole; cut a long one at line ends, with overlap.
+
+    A piece that holds table rows starts with the table's caption and header: `repeat` maps
+    the index of each row to those lines.
+    """
     if sum(len(text) + 1 for _, text in lines) <= WHOLE_CHARS:
         return [lines]
+    repeat = repeat or {}
+
+    def head(start: int, overlap: list[Line]) -> list[Line]:
+        """The caption and header of the first row among the overlap and the next line."""
+        rows = range(start - len(overlap), start + 1)
+        marked = next((repeat[i] for i in rows if i in repeat), [])
+        return [line for line in marked if line not in overlap]
+
     parts: list[list[Line]] = []
-    current: list[Line] = []
-    size = 0
-    for line in lines:
+    current = head(0, [])
+    extra = len(current)  # repeated lines at the top of the piece
+    size = sum(len(text) + 1 for _, text in current)
+    for index, line in enumerate(lines):
         current.append(line)
         size += len(line[1]) + 1
         if size >= CHUNK_CHARS:
             parts.append(current)
-            current = current[-OVERLAP_LINES:]
+            overlap = current[-OVERLAP_LINES:]
+            added = head(index + 1, overlap)
+            current, extra = added + overlap, len(added)
             size = sum(len(text) + 1 for _, text in current)
-    if len(current) > OVERLAP_LINES:
+    if len(current) - extra > OVERLAP_LINES:
         parts.append(current)
     return parts

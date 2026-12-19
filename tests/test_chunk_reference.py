@@ -1,5 +1,7 @@
 """Chunking must not change: fixed fixtures give exactly the chunks recorded in
-chunk_reference.json, which was written by the chunker as it was before Stage 3.
+chunk_reference.json, which was written by the chunker as it was before Stage 3. That holds
+both ways: with table reading off, and with it on, since none of these PDFs has a ruled table
+("outlined" has a "Table 1." caption, so pdfplumber does look at it).
 
 Run `python -m tests.test_chunk_reference` to write the reference again. Do that only when
 chunking is meant to change, and bump CHUNKER_VERSION in the same commit.
@@ -81,8 +83,8 @@ FIXTURES = {
 OPTIONS: dict[str, dict] = {"long": {"max_pages": 300}}  # the old default cap
 
 
-def chunked(name: str, source: bytes | Path | None = None) -> dict:
-    doc = read_pdf(source or FIXTURES[name](), name, **OPTIONS.get(name, {}))
+def chunked(name: str, source: bytes | Path | None = None, tables: bool = False) -> dict:
+    doc = read_pdf(source or FIXTURES[name](), name, tables=tables, **OPTIONS.get(name, {}))
     return {
         "pages": doc.pages,
         "warnings": doc.warnings,
@@ -90,13 +92,14 @@ def chunked(name: str, source: bytes | Path | None = None) -> dict:
     }
 
 
+@pytest.mark.parametrize("tables", [False, True])
 @pytest.mark.parametrize("name", FIXTURES)
-def test_chunks_match_the_reference(name, tmp_path):
+def test_chunks_match_the_reference(name, tables, tmp_path):
     expected = json.loads(REFERENCE.read_text(encoding="utf-8"))[name]
-    assert chunked(name) == expected
+    assert chunked(name, tables=tables) == expected
     path = tmp_path / f"{name}.pdf"
     path.write_bytes(FIXTURES[name]())
-    assert chunked(name, path) == expected
+    assert chunked(name, path, tables) == expected
 
 
 if __name__ == "__main__":

@@ -43,6 +43,7 @@ at the end of [PLAN.md](PLAN.md).
 - Stage 3: a replaced document is hidden from search while its new revision is embedded (no background swap).
 - Stage 3: embedding search is an elementwise multiply and row sum in float64 over a float32 matrix, not `@`, so exact ties keep the Python loop's order.
 - Stage 3: a changed page limit re-reads the documents it affects.
+- Stage 4: table reading is on by default with up to 4 spawned worker processes; pdfplumber is a core dependency, pinned below 0.12.
 - The Firefox citation check is dropped: Tyler does not use Firefox (relayed from a side chat during Stage 3).
 
 ## Stage 1: library and settings
@@ -996,7 +997,7 @@ the app. No test calls a model server (`tests/conftest.py` blocks `client._open`
 
 ## Stage 3: long documents
 
-Branch `stage-3-long-documents`. Status: gates passed locally; draft pull request open, CI pending.
+Branch `stage-3-long-documents`. Status: done. Draft pull request https://github.com/tyler-macinnis/manual-assistant/pull/12 (base `stage-2-app`); CI green (10 checks).
 
 ### Plan
 
@@ -1396,7 +1397,388 @@ the real run); joining search when finished (`test_library`); numpy search
 
 ## Stage 4: tables
 
-Branch `stage-4-tables`. Status: not started.
+Branch `stage-4-tables`. Status: gates passed locally; draft pull request open, CI pending. Table reading is on by default: the fallback was not needed.
+
+Measured before planning (conductor, this machine, 32 logical CPUs): `read_pdf` on DS8626
+(206 pages) 1.82 s best of 3 = 8.9 ms per page (runs 1.89, 1.88, 1.82 s); pdfplumber
+`find_tables()` on every page 57 ms per page (496 tables on 164 pages). The 3x bound is
+about 26.7 ms per page.
+
+### Plan
+
+One planner (who prototyped both speed attempts), then a fresh reviewer.
+
+### Stage 4 plan: tables
+
+I read PLAN.md (stop rules, Stage 4), STATUS.md (Stage 3 plan, amendments, real run), CLAUDE.md, `ingest.py`, `library.py`, `web/__init__.py` and `web/core.py` (startup `process()`), `tests/pdfgen.py`, `tests/test_ingest.py`, `tests/test_chunk_reference.py`, `evals/run_evals.py` and `ci.yml`. I prototyped in `.venv`, reading DS8626 only. The scratch scripts are in `C:\Users\thmac\AppData\Local\Temp\claude\s\447590510873\scratchpad\` (`proto.py`, `bench2.py`, `bench3.py`, `grid.py`). I changed nothing in the repository.
+
+#### 0. Measured facts (this machine, 32 logical CPUs, 2026-12-18)
+
+All timings are interleaved best of 3 wall clock on DS8626 bytes (206 pages). The machine is noisy: runs roughly doubled after the first round, so every number must be compared within one session.
+
+| Variant | Best | ms/page | vs base |
+|---|---|---|---|
+| Base `read_pdf` | 1.79 s | 8.7 | 1.0x |
+| **Attempt 1**: pdfplumber only on pages whose pypdf text has a `Table N.` line (132 of 206), PDF opened once, `page.close()` after each page, serial | 6.63 s | 32.2 | **3.7x: fails** |
+| **Attempt 2**: attempt 1, plus a spawn process pool fed while pypdf reads; each worker opens the PDF once, 4 workers | 2.70 s | 13.1 | **1.5x: passes** |
+| Attempt 2 with 8 workers | 3.14 s | 15.3 | 1.8x |
+
+- 4 workers beat 8 because each worker costs about 0.3 s to start and import pdfplumber.
+- With 2 workers it came to 1.7x in an earlier session.
+
+**Keyword-check with the prototype chunker:** 32/37 (b01 is now hit; b01 is in the tuning split). The misses are s01 s04 r01 r02 b03, against 31/37 today.
+
+**Reference fixtures:** with table reading on, all five fixtures in `chunk_reference.json` come out byte-identical. "outlined" has a `Table 1.` caption but no ruling, so pdfplumber finds nothing there.
+
+**Other checks:**
+- pdfplumber returns rotated header text reversed ("46PFQL", "epyt niP"). `t.extract(char_dir_rotated="btt")` fixes it ("LQFP64", "type Pin").
+- A Courier text grid with ruling lines drawn by pypdf is found exactly by pdfplumber, and pypdf reads it as space-padded lines (`grid.py`).
+
+#### 1. Design
+
+##### 1.1 Where tables enter: `read_pdf`, before `_body_lines`
+
+pypdf still produces each page's text. For a page whose pypdf text has a line matching `CAPTION = ^Table\s+\d+(?:[.-]\d+)*\.?\s` (this covers ST's "Table 7." and TI's "Table 2-1."), `_page_tables` runs pdfplumber's `find_tables()` and `extract(char_dir_rotated="btt")`. `_merge(text, tables)` then rewrites that page's text:
+
+1. **Cells.** Whitespace is collapsed (`" ".join(c.split())`) and `None` becomes `""`. Columns stay aligned, so every row has the same number of `" | "` separators.
+2. **Skipped tables.** A table with fewer than 2 rows or fewer than 2 columns is skipped. These are boxed notes and figure frames: on DS8626 pdfplumber finds 496 "tables", 206 of them on caption pages.
+3. **Header.**
+   - Normally the header is row 0.
+   - If row 0 has merged cells (`None`), fill each gap from the cell to its left, then join row 0 and row 1 column by column into one header line, e.g. `Pin number LQFP64 | Pin number WLCSP90 | … | Pin name … | Notes`.
+4. **Which pypdf lines the table replaces.**
+   - `T = _norm(all cells in row order)`. A pypdf line is *covered* if `_norm(line)` is non-empty and a substring of `T`.
+   - The window runs from the first to the last covered line with at least 4 normalised characters. Inside the window, covered lines are removed. Uncovered lines stay, after the table. Lines outside the window are never touched.
+   - If fewer than 2 such lines are covered, the table is ignored and the page keeps its pypdf text.
+5. **Caption.** Use the last unused `CAPTION` line above the window, else the first unused one on the page. It is moved to sit directly before the header. pypdf often emits the caption and header *after* the rows (DS8626 p. 51), so this also puts the outline heading where the table starts.
+6. **Rendering.** Caption line, header line, then one line per row as `" | ".join(cells)`.
+7. **Return value.** `_merge` returns the new page text plus, for each table, `(caption, header, rows)`.
+
+`read_pdf` then runs `_body_lines` as now. A small `_table_heads(lines, tables)` walks the result: on each page, it finds a table's header line, then marks each following line equal to that table's next row. It returns `repeat: dict[int, list[Line]]` (line index → `[caption, header]`).
+
+Nothing else changes: outline and heading detection, running-header removal, the contents and revision-history skips.
+
+**Failure.** Any exception in the table step (a worker crash, `BrokenProcessPool`, pdfplumber failing on a page) adds the warning "Tables in NAME could not be read (reason); its text is indexed without them." and keeps the pypdf text. Table reading never refuses a document that pypdf can read.
+
+**Untrusted text.** Cell text joins the same path as pypdf text: `_defuse` in the prompt, Jinja autoescape on the pages. There is no new surface.
+
+##### 1.2 `_split` keeps the caption and header with every piece
+
+`_split(lines, repeat=None)` takes `repeat` offset to the section: `{i - start: h for i, h in repeat.items() if start <= i < end}`.
+
+- **New piece.** When a piece starts (after a cut, or at the start of the section) and the next line is a marked row, the piece begins with its `[caption, header]`, skipping any already in the overlap. Then come the usual `OVERLAP_LINES` lines, then new lines.
+- **Size.** The size that triggers a cut includes the repeated lines. A piece always takes at least one new line, so a very wide header still ends the loop.
+- **Last piece.** With no repeated lines, the end rule stays exactly `len(current) > OVERLAP_LINES`; the reference test pins this. With them, subtract the repeated lines first.
+- **`repeat=None` is today's `_split`, byte for byte.**
+
+##### 1.3 Speed: both attempts in one code path
+
+```python
+TABLE_WORKERS = min(4, os.cpu_count() or 1)  # 0 = find tables in this process (attempt 1)
+POOL_PAGES = 16  # a shorter document is read in-process: starting workers costs more
+```
+
+- The executor is created lazily on the first caption page, only when `tables and TABLE_WORKERS and total > POOL_PAGES`:
+  - `ProcessPoolExecutor(TABLE_WORKERS, mp_context=get_context("spawn"), initializer=_open_tables, initargs=(source,))`.
+  - It uses `spawn` on every OS: the web app reads on its indexer thread, and forking a threaded process is unsafe.
+  - A `Path` is opened by path in each worker; bytes (only `Cache.load`, i.e. the evals) are pickled once per worker.
+  - Each caption page is submitted as soon as pypdf has read it, so pdfplumber runs alongside pypdf.
+  - After the loop, collect the results and merge.
+- The in-process path (small documents, or `TABLE_WORKERS = 0`) calls the same `_page_tables` on a local `pdfplumber.open`.
+- `pdfplumber` is imported inside these functions (one-line comment: it adds about 0.3 s to every CLI start).
+- **"Seconds per page"** means the wall clock of `read_pdf(Path("data/docs/DS8626.pdf"), "DS8626")` divided by 206. "Before" and "after" are best of 3, interleaved in one session. "Before" is a worktree at the stage base 6b9d5c0. Attempt 1 is measured with `monkeypatch`/`ingest.TABLE_WORKERS = 0`, with no extra code. All three numbers go into STATUS, with every run listed, the CPU count, and the note that it is wall clock on 32 logical CPUs; total CPU time rises about 4x.
+
+##### 1.4 `CHUNKER_VERSION` 2 → 3 and the background re-chunk: confirmed, no library change
+
+- `Library.__init__` re-queues every `ready`/`embedding` row whose sha has no docs row at `index.CHUNKER_VERSION` (`library.py:232-239`).
+- `create_app` queues `indexer.process()` at startup (`web/__init__.py:74`). `process()` re-reads from `pdfs/<sha>.pdf`, and `_save` → `_drop` deletes the old chunks and vectors, then re-embeds.
+- On the command line, `manual-assistant add` with no files does the same.
+- `test_library.py:236/247` already covers a version change.
+- As Stage 3 risk 3 says, a re-read document is hidden until it is read and embedded again. The PR and README say so.
+- The evals' `Cache` keys on `CHUNKER_VERSION` too, so the repo's eval cache is rebuilt by itself.
+
+##### 1.5 The chunk-reference test evolves without weakening
+
+- `chunk_reference.json` is **not regenerated**; it still pins the pre-Stage-3 chunker.
+- The test is parametrised over `tables in (False, True)`. Every fixture must equal the reference both ways:
+  - `False` pins the table-off path exactly.
+  - `True` pins that table reading leaves PDFs without ruled tables untouched, including "outlined", which has a caption and so does call pdfplumber.
+- The docstring is updated to say both. Table output itself is tested by properties (section 4), not by a new snapshot.
+
+#### 2. Fallback (from the spec's "If it does not hold")
+
+**Trigger.** After U1 is integrated, the conductor runs keyword-check and the timing in 1.3. The fallback is built if either holds:
+
+- keyword hits fall below 31; or
+- default `read_pdf` is more than 3.0x slower per page than base, best of 3 in the same session (about 26.7 ms/page at the conductor's 8.9).
+
+Attempts 1 and 2 are the two honest attempts. I measured attempt 1 at 3.7x (fails) and attempt 2 at 1.5x (passes).
+
+**If triggered, unit UF replaces the default-on behaviour:**
+
+1. **`ingest.py`**
+   - `read_pdf(..., tables=False)` becomes the default, and `CHUNKER_VERSION` goes back to 2, so default output is identical and nobody's documents are re-read.
+   - Add `TABLES_VERSION = 3`: the docs `version` stored for chunks read with tables.
+2. **`library.py`**
+   - New setting `read_tables` (stored "0"/"1", default off), set with `set_settings(read_tables: bool | None)`.
+   - `self._version()` returns `TABLES_VERSION` when the setting is on, else `CHUNKER_VERSION`. It replaces the 7 uses of `index.CHUNKER_VERSION` in `library.py`.
+   - Pass `tables=` to both `read_pdf` calls.
+   - Copy `__init__`'s "no docs row at this version → queued" statement to the start of `process()`, following Stage 3 amendment 4, so a toggle re-reads in the background.
+   - docs is keyed by sha, so one chunking exists at a time; toggling re-embeds.
+3. **Command line and app.**
+   - `settings --tables on|off` on the command line.
+   - A Settings-page checkbox "Read ruled tables (slower)" with its test.
+4. **Dependency and import failure.**
+   - pdfplumber becomes the optional extra `[tables]`.
+   - Turning the setting on when the import fails raises `LibraryError` naming `pip install "manual-assistant[tables]"`.
+5. **Tests**
+   - `test_library`: on re-reads and table rows appear; off restores the old chunks.
+   - The reference test runs unchanged.
+   - keyword-check runs the off path and stays at 31.
+6. **The PR** says the fallback was taken, with the numbers that triggered it.
+
+#### 3. Interface changes
+
+```python
+### manual_assistant/ingest.py
+CHUNKER_VERSION = 3
+TABLE_WORKERS = min(4, os.cpu_count() or 1)   # 0 = in-process
+POOL_PAGES = 16
+CAPTION = re.compile(r"^Table\s+\d+(?:[.-]\d+)*\.?\s")
+def read_pdf(source: bytes | Path, name: str, progress: Progress | None = None,
+             max_pages: int = 0, tables: bool = True) -> Document
+def _open_tables(source: bytes | Path) -> None              # worker initializer (module level, spawn-safe)
+def _page_tables(index: int) -> list[list[list[str | None]]]  # one page's tables
+def _merge(text: str, tables) -> tuple[str, list[tuple[str, str, list[str]]]]
+def _table_heads(lines: list[Line], tables: dict[int, list[tuple[str, str, list[str]]]]) -> dict[int, list[Line]]
+def _split(lines: list[Line], repeat: dict[int, list[Line]] | None = None) -> list[list[Line]]
+
+### tests/pdfgen.py: existing calls produce identical bytes (the reference test checks it)
+def make_pdf(pages, outline=None, metadata=None,
+             rules: dict[int, list[tuple[float, float, float, float]]] | None = None,  # page index -> line segments
+             font: str = "Helvetica") -> bytes
+def ruled_table(caption: str, rows: list[list[str]], widths: list[int]) -> tuple[list[str], list[tuple]]
+    # Courier 10 pt = 6 pt per character, 12 pt leading from (40, 760): the caption line, then
+    # space-padded rows, and the grid's horizontal and vertical segments around them
+```
+
+- `library.py`, `index.py`, `Cache.load`, `web/` and `__main__.py` are unchanged on the main path.
+- `pyproject.toml`: `"pdfplumber>=0.11.11"` in `dependencies`, with the comment "pdfplumber finds ruled tables; pypdf still reads the text".
+- `ci.yml` `retrieval-check`: `pip install pypdf numpy pdfplumber`, or keyword-check fails at import on DS8626's caption pages.
+- `evals/run_evals.py`: if the final keyword-check is 32/37, raise `KEYWORD_RECALL_FLOOR` to 0.86, per CLAUDE.md's "raised when retrieval improves". b01 is a tuning question, so no held-out disclosure is needed.
+
+#### 4. Build units (disjoint files, in order)
+
+| Unit | Owns | Content |
+|---|---|---|
+| **U1 core** | `ingest.py`, `tests/pdfgen.py`, `tests/test_ingest.py`, `tests/test_chunk_reference.py`, `pyproject.toml`, `.github/workflows/ci.yml` | Commit 1: pdfgen `rules`/`font`/`ruled_table`, and the reference test parametrised over `tables` while `read_pdf` has no such parameter yet (`tables=False` only), passing against the unchanged chunker. Commit 2: the table step, `_split` repeat, pool, `CHUNKER_VERSION = 3`, the tests below. Then the conductor runs `pip install -e ".[dev]"`, the gates and the measurement (1.3), and decides on the fallback (2). |
+| **UF fallback** (only if triggered) | `ingest.py` (defaults), `library.py`, `__main__.py`, `web/settings_page.py`, `templates/settings.html`, `pyproject.toml` (extra), `tests/test_library.py`, `tests/test_cli.py`, `tests/test_web_settings.py` | Section 2. |
+| **U2 docs** (after U1 or UF) | `README.md`, `CLAUDE.md`, `evals/run_evals.py` (floor only, if 32) | Section 5. STATUS stays the conductor's. |
+
+##### Tests (U1, `test_ingest.py` unless noted)
+
+- **Done when: `test_a_ruled_table_too_long_for_one_chunk_keeps_caption_and_header_in_every_piece`.**
+  - Fixture: `ruled_table("Table 3. Pin functions", header + about 55 rows of varied words, widths)`, over 2,400 characters, with a prose line before it.
+  - Assertions:
+    1. At least 2 chunks hold rows.
+    2. Every chunk holding a row has the caption line and the header line before its first row.
+    3. Every row appears in some chunk as a `" | "` line, and the space-padded pypdf version of a row appears nowhere.
+    4. **Negative control:** with `tables=False`, some piece lacks the header. This proves the test detects the old behaviour.
+- **`test_pool_and_in_process_table_reading_agree`.** A 20-page document with a ruled table on several pages: `TABLE_WORKERS=2` and `TABLE_WORKERS=0` give equal chunks. This exercises spawn on Windows and Linux, about 1 s.
+- **`test_a_table_that_cannot_be_read_keeps_the_text_and_warns`.** Monkeypatch `_page_tables` to raise. The chunks equal `tables=False` and the warning is present.
+- **`test_a_caption_without_ruling_changes_nothing`.** Covered by the reference parametrisation; no separate test.
+- **Merged header.** A unit test of the header rule on plain lists (row 0 with `None` cells joined with row 1). pdfgen cannot draw merged cells, so this is not tested on a PDF.
+
+##### Gates
+
+`pytest`, `ruff check .`, `ruff format --check .`, and keyword-check with at least 31 hits (prototype: 32). No model server, temporary folders only, `conftest.py` unchanged.
+
+##### Real run (conductor)
+
+1. Measure 1.3 and write it into STATUS, with every run.
+2. Open a Stage 3 temporary data folder holding DS8626 with this code: the document goes to `queued`, then `reading`, then `embedding`, then `ready` by itself, and the Library page shows it.
+3. Ask a pin question, e.g. "What are the alternate functions of PA2?". The citation shows a `" | "` row from Table 7.
+
+#### 5. Docs (U2)
+
+- **README Limitations.** Replace "Diagrams and wide tables are read badly" with:
+  - Ruled tables that have a "Table N." caption are read with pdfplumber, one row per line with cells separated by `|`, and the caption and header are repeated on every chunk of a long table.
+  - Tables without a caption or without ruling lines, merged data cells and diagrams are still read as loose text.
+  - Rotated header words can come out in the wrong order.
+  - Reading uses up to 4 worker processes, with DS8626 before and after in ms/page (date, machine, CPU count).
+- **README "What has changed since the snapshot":**
+  - Tables are read as above.
+  - The chunks of DS8626 and ES0182 changed, and keyword recall@5 is 32/37 (the real number).
+  - An existing library re-reads and re-embeds every document once, in the background, and each is hidden until done.
+  - The evals have not been re-run.
+- **CLAUDE.md**
+  - Architecture, `ingest.py`: tables via pdfplumber in spawn worker processes, merged into pypdf's text; `_split` repeats caption and header.
+  - Dependencies: pdfplumber is core, with its licences.
+  - New rule: any entry point that reads PDFs keeps an `if __name__ == "__main__":` guard (spawn re-imports `__main__`), and a frozen build calls `multiprocessing.freeze_support()`.
+  - The chunk reference pins both `tables=False` and table-free PDFs with `tables=True`.
+- **"Needs Tyler":** re-run `python evals/run_evals.py retrieval`, `chat --model qwen2.5:7b`, then `report`. Chunking changed, and the run's rules forbid running them.
+
+#### 6. Dependency
+
+**Core**, not an optional extra (unless the fallback is taken, then `[tables]`).
+
+- With tables on by default, chunk output must not depend on what is installed: cache keys do not include it, and CI keyword-check would silently differ.
+- It is not an ML runtime or a system binary. Installed size is about 46 MB, mostly Pillow, cryptography and pypdfium2.
+
+**Licences for the PR** (from the installed metadata):
+
+| Package | Version | Licence |
+|---|---|---|
+| pdfplumber | 0.11.11 | MIT |
+| pdfminer.six | 20260107 | MIT |
+| pypdfium2 | 5.15.2 | BSD-3-Clause, Apache-2.0, plus licences of the bundled PDFium dependencies, in the wheel's `licenses/` folder (`LICENSES`, `BUILD_LICENSES`). The PR names that folder. |
+| Pillow | 13.0.0 | MIT-CMU |
+| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause |
+| cffi | 2.1.1 | MIT-0 |
+| pycparser | 3.12 | BSD-3-Clause |
+| charset-normalizer | 3.5.3 | MIT |
+| typing_extensions | 4.16.0 | PSF-2.0 |
+
+All allow MIT distribution. Wheels for Python 3.15 were already checked in pre-flight.
+
+#### 7. Risks and decisions
+
+| # | Risk or decision | Recommendation |
+|---|---|---|
+| 1 | Wall clock depends on CPU count. It passes here with 4 workers (1.5x); a 2-core laptop would be about 3-4x, and total CPU time is about 4x everywhere. | Accept. STATUS and README name the machine. `TABLE_WORKERS = min(4, cpu_count)`. |
+| 2 | Spawn safety: `__main__.py`, `run_evals.py`, `benchmark.py` and `fetch_docs.py` have guards, and so does the console-script wrapper. Uvicorn reads on a thread, which is fine with spawn. PyInstaller needs `freeze_support()`. | Use spawn explicitly. Put `freeze_support()` on Stage 6's list (STATUS). |
+| 3 | Substring line matching can drop a short prose line inside a table's window, or miss a table, which then stays pypdf text. | Accept. Only within the window; a table that cannot be matched is left alone. The reference test and keyword-check guard it. |
+| 4 | Only tables with a `Table N.` caption are read. | Accept. ST and TI caption every table, and it is what makes attempt 2 cheap. README says so. |
+| 5 | Upgrade re-reads and re-embeds every document, hidden until done (minutes for RM0090). | Accept, as Stage 3 risk 3. PR and README say it. |
+| 6 | Published eval numbers go stale; the run may not re-run them. | README bullet, plus "Needs Tyler" with the commands. |
+| 7 | Stage 5: rendered `a \| b \| c` rows are not in PDF.js page text, so a highlight lookup by line fails on table chunks. | Note for Stage 5: compare normalised text (`_norm`), not raw lines. |
+| 8 | Progress reaches 100% while workers finish (about 1 s). | Accept. |
+| 9 | A table failure must never refuse a document. | Catch, warn, keep pypdf text (tested). |
+| 10 | Timing noise on this machine (runs doubled between rounds). | Interleave and take best of 3 in one session; record every run. |
+| 11 | Floor: raise to 0.86 only if the final code gives 32/37. | Do it in U2 (CLAUDE.md rule). |
+
+Left out on purpose:
+- No setting unless the fallback triggers.
+- No pdfplumber text replacing pypdf's.
+- No pinned snapshot of table chunks.
+- No detection of uncaptioned tables.
+- No persistent worker pool between documents.
+- No table settings tuning.
+
+I did not check: none of the merge code was written in the repo. The 32/37 and the timings come from the scratch prototype, which matched rows in a slightly simpler way (no 2-column skip, no merged-header join), so the conductor must re-measure both on the real U1 code before deciding on the fallback. Pool behaviour on CI's Linux runners is untested until CI runs.
+
+#### Amendments after the plan check
+
+A fresh reviewer checked the plan. These override it:
+
+1. **Say what replaces what.** Inside a detected table the cells come from pdfplumber; every other line on the page stays pypdf's. The "No pdfplumber text replacing pypdf's" bullet under "Left out" is withdrawn.
+2. **A multi-page table is tested.** Add a fixture where one ruled table continues over 3 pages of a 6-page PDF, each page with a "Table N. ... (continued)" caption and the header repeated; every chunk holding a row has the caption and header before its first row.
+3. **Running-header removal must not eat table captions and headers.** `_body_lines` works out its repeated-edge keys from the original pypdf lines (before the merge), or exempts the lines `_merge` produced; the multi-page fixture covers it.
+4. **Caption pattern requires the period**: `^Table\s+\d+(?:-\d+)?\.\s` (ST "Table 7.", TI "Table 2-1."), so a sentence starting "Table 5 shows" is never taken as a caption.
+5. **Uncovered lines inside a table's window**: the real run records how many there are on DS8626; if significant, drop lines whose words all appear in the table.
+6. **pdfplumber is pinned** `>=0.11.11,<0.12`, with `pdfminer.six>=20251107` as an explicit floor (a second parser now reads untrusted PDFs; noted for Stage 6's SECURITY.md). CLAUDE.md "Cache keys": a pdfplumber upgrade that changes tables needs a `CHUNKER_VERSION` bump. CI's retrieval-check installs with `pip install .`, not a hand list.
+7. **Failures**: only a per-page pdfplumber exception becomes the warning (deterministic, so reading again would not help), and the warning names the fix ("remove it and add it again"). A pool-level failure (`BrokenProcessPool`) falls back to the in-process path for the remaining pages. `KeyboardInterrupt`, `MemoryError` and `ImportError` propagate, so the document stays queued or reading and `process()` resumes it.
+8. **Pool lifetime**: the executor is shut down in a `finally` with `shutdown(wait=True, cancel_futures=True)`; the in-process `pdfplumber.open` is in a `with`. No module global for the open PDF on the in-process path: `_page_tables(pdf, index)`, with a worker wrapper that passes the worker's PDF.
+9. Monkeypatching does not reach spawned workers: the failure test sets `TABLE_WORKERS=0` (or uses a document shorter than `POOL_PAGES`) and says why; the pool-failure case has its own test (a worker initializer that raises).
+10. The pool starts only when `count > POOL_PAGES` (pages actually read, after a page limit).
+11. **Speed is recorded honestly**: in one interleaved session, best of 3, wall clock: before (a worktree at the stage base, run with that worktree first on `PYTHONPATH` and `manual_assistant.__file__` printed), after with `TABLE_WORKERS` = 4, 2, 1 and 0. The PR says the pass holds at 4 workers on 32 logical CPUs and gives the 2-worker figure. A long real document (SLAU445, 676 pages) is timed too; not a gate.
+12. **Fallback only if triggered** (keyword hits below 31, or default reading more than 3.0x slower at 4 workers). If triggered: the version is decided at read time and passed to the save; it is derived, never a literal (`CHUNKER_VERSION * 2 + tables`); `_version()` reads the setting from SQLite on every call; every use of `index.CHUNKER_VERSION` in `library.py` goes through it. U1 pre-builds none of this.
+13. **No eval re-run is asked of Tyler** (CLAUDE.md: changing chunking does not call for it). The README "What has changed since" bullet says chunking changed and the snapshot was not re-measured.
+14. If the final keyword-check is 32/37, `KEYWORD_RECALL_FLOOR` goes to 0.86 with its comment updated to the new basis (b01 is a tuning question).
+15. Stage 5 note: table rows rendered as `a | b | c` are not in PDF.js's page text, so the highlight compares normalised text. Stage 6 note: PyInstaller needs `multiprocessing.freeze_support()`; every entry point that reads PDFs keeps its `if __name__ == "__main__":` guard.
+
+### Build
+
+U1 core in two commits (pdfgen draws ruled tables and the chunk reference is parametrised,
+passing against the unchanged chunker; then the table step), then U2 docs and the keyword
+floor. Deviations kept: `ruled_table(..., line=0)`; rows whose cells are all empty are dropped;
+both protections for captions against running-header removal; `_split` looks for a row to
+repeat a header for in the overlap lines too. On DS8626, 762 of the 4,211 pypdf lines inside
+table spans were left uncovered and kept after their table (mostly table footnotes; 139 have
+every word in the table); kept, since they carry footnotes.
+
+### Speed (Build 4)
+
+`read_pdf(Path("data/docs/DS8626.pdf"))`, wall clock, best of 3, interleaved in one session,
+32 logical CPUs. "before" is `stage-3-long-documents`' `ingest.py` loaded from a file; "after"
+is this branch's final code. The machine was noisy (some runs doubled); every run is listed.
+
+```
+DS8626 (206 pages)
+  before             best   1.73 s =   8.4 ms/page  x1.00  runs [1.73, 3.48, 3.46]
+  after, 4 workers   best   3.00 s =  14.6 ms/page  x1.74  runs [3.0, 4.14, 5.18]
+  after, 2 workers   best   3.53 s =  17.1 ms/page  x2.04  runs [3.53, 5.08, 6.02]
+  after, 1 workers   best   5.61 s =  27.2 ms/page  x3.25  runs [5.61, 10.6, 6.41]
+  after, 0 workers   best   6.95 s =  33.7 ms/page  x4.02  runs [6.95, 12.46, 7.15]
+
+SLAU445 (676 pages)
+  before             best   4.48 s =   6.6 ms/page  x1.00  runs [4.51, 4.48, 6.78]
+  after, 4 workers   best   7.08 s =  10.5 ms/page  x1.58  runs [7.19, 7.21, 7.08]
+  after, 2 workers   best   9.04 s =  13.4 ms/page  x2.02  runs [9.23, 9.04, 9.04]
+  after, 1 workers   best  15.14 s =  22.4 ms/page  x3.38  runs [15.17, 15.14, 15.19]
+  after, 0 workers   best  18.39 s =  27.2 ms/page  x4.10  runs [18.39, 24.89, 18.66]
+```
+
+Attempt 1 (caption pre-filter, in-process: "0 workers") is 4.0x and fails the bound; attempt 2
+(plus a spawn pool, default 4 workers) is 1.7x on DS8626 and 1.6x on SLAU445 and passes. With
+one or two workers (a laptop with few cores) it is 3.3x and 2.0x. The README states these.
+
+### Review
+
+Two fresh reviewers (spec, bugs), each finding challenged by a refuter. Fixed (confirmed): a
+header or row with an empty first or last cell lost the caption and header repeat; a stray line
+above a table that matched a cell pulled the section heading after the table; two tables on one
+page sharing a header and a row lost the second table's text; an uncaptioned ruled frame took
+the next table's caption; closing the app mid-read waited for every queued table page, and a
+late submit could fail the document. The fixes for the second and third use one rule (a table
+replaces only its longest unbroken run of matching lines). The reviewer's suggested caption
+anchor and box-text check each lowered keyword hits (31 and 29), so they were not used; the run
+rule fixes both bugs with tests and keeps 32. One changed test assertion: the merged-header unit
+test's input no longer puts an unrelated line between two rows, because such a line now ends
+the run by design. Refuted: the pool-agreement test passing without the pool (it does run the
+pool); STATUS lacking timings (recorded above). The fixes changed chunks again (DS8626 277 to
+293 chunks), so `CHUNKER_VERSION` is 4.
+
+### Real run
+
+- Opening the Stage 3 folder in the app with the version-3 code: ES0182 and SLAU445 were
+  re-read and re-embedded in the background by themselves ("Reading SLAU445: page 247 of 676",
+  "Embedding ES0182"); DS8626 uploaded meanwhile showed as "Waiting".
+- **Ollama fault, not this stage**: the embedding then failed with "Ollama returned HTTP 400:
+  Post .../tokenize ... connection was forcibly closed". It reproduced with Stage 3's chunker on
+  the same text (8 of 8 batches of 8 failed), so the chunks were not the cause. Ollama had been
+  upgraded from 0.40.23 to 0.40.24 during the run and several models were removed. The app
+  handled it as designed: every document stayed searchable by keyword, with the message and Try
+  again. Tyler allowed reinstalling the embedding model (relayed from a side chat); unloading it
+  (`ollama stop qwen3-embedding:0.6b`) so Ollama started a fresh runner was enough, and nothing
+  was reinstalled.
+- With the final code (`CHUNKER_VERSION` 4), `manual-assistant add` with no files re-read and
+  re-embedded all three documents in 75 s (DS8626 293 chunks, ES0182 113, SLAU445 997).
+- "What are the alternate functions of pin PA2?" with `qwen2.5:7b`, hybrid search: USART2_TX,
+  TIM5_CH3, TIM9_CH1, TIM2_CH3, ETH_MDIO and EVENTOUT, citing `DS8626 p. 64 · Table 9.
+  Alternate function mapping` with its header row repeated in the excerpt (extra end-to-end
+  check: pass).
+
+### Gates
+
+```
+> pytest
+261 passed, 1 warning
+> ruff check .
+All checks passed!
+> ruff format --check .
+45 files already formatted
+> python evals/run_evals.py keyword-check
+keyword recall@5: 32/37 = 0.865 (floor 0.86)
+missed: s01 s04 r01 r02 b03
+```
+
+Keyword hits rose from 31 to 32 (b01, a tuning question), so `KEYWORD_RECALL_FLOOR` went from
+0.83 to 0.86, as CLAUDE.md says. Every Build and Done-when item is demonstrated: tables found
+with pdfplumber while pypdf supplies the text (`test_ingest`); every piece of a split table
+carries the caption and header (the Done-when test with its negative control, the multi-page
+continued table, empty edge cells); `CHUNKER_VERSION` bumped and the library re-chunks from the
+stored PDFs in the background (real run); seconds per page before and after (above); README
+Limitations and "What has changed since the snapshot" updated.
 
 ## Stage 5: check the source
 

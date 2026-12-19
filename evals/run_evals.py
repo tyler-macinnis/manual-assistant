@@ -34,9 +34,9 @@ RUNS = EVALS / "runs"
 EMBED_MODELS = ["nomic-embed-text", "qwen3-embedding:0.6b", "embeddinggemma"]
 MODES = ["keyword", "embedding", "hybrid"]
 SPLITS = {"tune": "tuning", "heldout": "held-out"}
-# Keyword-only recall@5 over every answerable question, as first measured.
-# CI fails below it. Raise it when retrieval improves; never lower it to pass.
-KEYWORD_RECALL_FLOOR = 0.83  # first run: 30 of 36
+# Keyword-only recall@5 over every answerable question. CI fails below it.
+# Raise it when retrieval improves; never lower it to pass.
+KEYWORD_RECALL_FLOOR = 0.86  # 32 of 37 since table reading, 2026-12-18
 
 INJECTION_QUESTION = "What is the maximum supply voltage of the PX-100?"
 
