@@ -5,6 +5,7 @@ import os
 import shutil
 import sqlite3
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -139,6 +140,40 @@ def test_a_read_only_library_gives_a_clear_message(tmp_path, capsys, monkeypatch
             assert unwritable(out.err, folder) and "Traceback" not in out.err + out.out
     finally:
         os.chmod(db, stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_a_folder_that_refuses_new_files_gives_a_clear_message(tmp_path, capsys, monkeypatch):
+    # The file stays writable but the folder does not: SQLite would fail only at the first
+    # write, mid-command, so the library must find out when it opens.
+    monkeypatch.setattr("uvicorn.Server.run", lambda *a, **k: pytest.fail("serve started"))
+    folder = tmp_path / "ro"
+    Library(folder, FakeClient()).close()
+    real = library.tempfile.TemporaryFile
+
+    def refuse(*args, dir=None, **kwargs):
+        if dir is not None and Path(dir) == folder:
+            raise PermissionError("access denied")
+        return real(*args, dir=dir, **kwargs)
+
+    monkeypatch.setattr(library.tempfile, "TemporaryFile", refuse)
+    for command in (["settings", "--max-pages", "5"], ["serve", "--no-browser"]):
+        assert main(["--data", str(folder), *command], FakeClient()) == 1
+        out = capsys.readouterr()
+        assert unwritable(out.err, folder) and "Traceback" not in out.err + out.out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a folder's write bit is POSIX")
+def test_a_read_only_folder_on_posix_gives_a_clear_message(tmp_path, capsys):
+    folder = tmp_path / "ro"
+    Library(folder, FakeClient()).close()
+    os.chmod(folder, 0o555)
+    try:
+        if os.access(folder, os.W_OK):
+            pytest.skip("this user can write a read-only folder (root)")
+        assert main(["--data", str(folder), "settings", "--max-pages", "5"], FakeClient()) == 1
+        assert unwritable(capsys.readouterr().err, folder)
+    finally:
+        os.chmod(folder, 0o755)
 
 
 def test_a_folder_that_cannot_be_made_gives_a_clear_message(tmp_path, capsys, monkeypatch):

@@ -287,6 +287,9 @@ class Library:
 
     def _open(self) -> None:
         (self.data / "pdfs").mkdir(parents=True, exist_ok=True)
+        # The folder itself may refuse new files while library.sqlite can still be written;
+        # SQLite would then fail at the first write, so find out now.
+        tempfile.TemporaryFile(dir=self.data).close()
         path = self.data / "library.sqlite"
         # Migrate before Cache creates its tables, so a newer folder is refused untouched.
         db = sqlite3.connect(path)

@@ -18,4 +18,4 @@ def test_version(capsys):
     with pytest.raises(SystemExit) as exit_:
         main(["--version"])
     assert exit_.value.code == 0
-    assert capsys.readouterr().out.strip() == "manual-assistant 0.2.0"
+    assert capsys.readouterr().out.strip() == f"manual-assistant {__version__}"

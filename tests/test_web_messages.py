@@ -5,6 +5,7 @@ with a command to type."""
 import ast
 import io
 import json
+import time
 import urllib.error
 import urllib.parse
 from pathlib import Path
@@ -168,3 +169,12 @@ def test_pages_name_no_command(tmp_path):
     assert "for example: http://" in settings
     for html in (asked, library, settings):
         assert "manual-assistant" not in html
+
+
+def test_the_wording_filter_stays_fast_on_hostile_text():
+    # for_app runs on untrusted text (Ollama errors, stored history); a regex that is
+    # quadratic on it would let one reply stall every page that shows it.
+    hostile = "manual-assistant remove x" * 40_000  # 1 MB
+    started = time.perf_counter()
+    for_app(hostile)
+    assert time.perf_counter() - started < 1.0

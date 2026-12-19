@@ -87,7 +87,8 @@ APP_WORDING = [
         ),
         (r" \(manual-assistant settings --\S+ NAME\)", " in Settings"),
         (r"for example: manual-assistant settings --\S+ ", "for example: "),
-        (r"manual-assistant remove (.+?), then", r"remove \1 on the Library page, then"),
+        # Bounded: this runs on untrusted text, and an unbounded lazy group is quadratic on it.
+        (r"manual-assistant remove ([^\n,]{1,300}), then", r"remove \1 on the Library page, then"),
         (r"run the command again", "use Try again"),
     )
 ]
