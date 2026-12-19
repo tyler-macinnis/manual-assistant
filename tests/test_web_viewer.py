@@ -42,7 +42,7 @@ def test_viewer_page(app):
     assert root == '<div id="viewer" hx-disable data-first="1" data-last="1">'
     assert f'<pre class="excerpt" id="passage">{excerpt(c, ANSWER)}</pre>' in html
     assert '<a id="plain" href="/pdf?name=m#page=1">Open in the browser\'s viewer</a>' in html
-    assert re.findall(r"<script\b[^>]*>", html) == [
+    assert re.findall(r"<script\b[^>]*>", html, re.IGNORECASE) == [
         '<script type="module" src="/static/viewer.js">'
     ]
     assert "hx-headers" not in html and app.state.csrf not in html

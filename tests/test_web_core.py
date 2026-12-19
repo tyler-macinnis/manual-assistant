@@ -172,7 +172,7 @@ SCRIPT_TAGS = {  # template -> its one script tag; no other template has one, no
 @pytest.mark.parametrize("path", TEMPLATES, ids=lambda p: p.name)
 def test_template_lint(path):
     text = path.read_text(encoding="utf-8")
-    for match in re.finditer(r"<script\b[^>]*>", text):
+    for match in re.finditer(r"<script\b[^>]*>", text, re.IGNORECASE):
         assert match.group() == SCRIPT_TAGS.get(path.name), path.name
     # A value in an attribute is double-quoted, so text cannot end the attribute; the one
     # exception is hx-headers, whose JSON (by tojson) has its quotes escaped.
