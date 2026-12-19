@@ -1,4 +1,6 @@
-*.bat text eol=crlf
 # Vendored files are hashed in vendor.json: keep their bytes exactly as fetched.
 *.min.js -text
 *.min.mjs -text
+# A line-ending conversion would change a PDF's SHA-256, the name it is stored under.
+*.sqlite binary
+*.pdf binary

@@ -203,7 +203,7 @@ def test_newer_data_folder_is_refused(tmp_path):
     db.execute(f"PRAGMA user_version = {len(library.MIGRATIONS) + 1}")
     db.close()
     before = (tmp_path / "library.sqlite").read_bytes()
-    with pytest.raises(LibraryError, match="newer manual-assistant"):
+    with pytest.raises(LibraryError, match="newer version of Manual assistant"):
         Library(tmp_path, FakeClient())
     assert (tmp_path / "library.sqlite").read_bytes() == before
 

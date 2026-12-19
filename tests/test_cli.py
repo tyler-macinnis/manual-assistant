@@ -245,7 +245,7 @@ def test_cli_serve_refuses_a_newer_data_folder(tmp_path, server, capsys):
     db.execute("PRAGMA user_version = 999")
     db.close()
     code, out = run(capsys, "--data", str(folder), "serve")
-    assert code == 1 and "newer manual-assistant" in out
+    assert code == 1 and "newer version of Manual assistant" in out
     assert "config" not in server and server["opened"] == []
 
 
