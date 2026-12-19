@@ -43,6 +43,7 @@ at the end of [PLAN.md](PLAN.md).
 - Stage 3: a replaced document is hidden from search while its new revision is embedded (no background swap).
 - Stage 3: embedding search is an elementwise multiply and row sum in float64 over a float32 matrix, not `@`, so exact ties keep the Python loop's order.
 - Stage 3: a changed page limit re-reads the documents it affects.
+- Stage 6: the zip is a PyInstaller one-folder build with a console window; double-click runs `serve`; no installer, no signing; the self-test uses its own stand-in client.
 - Stage 5: the viewer shows the one cited page; the browser's viewer has the whole document.
 - Stage 4: table reading is on by default with up to 4 spawned worker processes; pdfplumber is a core dependency, pinned below 0.12.
 - The Firefox citation check is dropped: Tyler does not use Firefox (relayed from a side chat during Stage 3).
@@ -1783,7 +1784,7 @@ Limitations and "What has changed since the snapshot" updated.
 
 ## Stage 5: check the source
 
-Branch `stage-5-viewer`. Status: gates passed locally; draft pull request open, CI pending.
+Branch `stage-5-viewer`. Status: done. Draft pull request https://github.com/tyler-macinnis/manual-assistant/pull/14 (base `stage-4-tables`); CI green (10 checks, the browser test required).
 
 ### Plan
 
@@ -2120,7 +2121,298 @@ test), and that local filtering proxies such as AdGuard can rewrite the CSP.
 
 ## Stage 6: install and upgrade
 
-Branch `stage-6-install`. Status: not started.
+Branch `stage-6-install`. Status: in progress.
+
+### Plan
+
+One planner, who prototyped the PyInstaller build and a frozen spawn on this machine, then a fresh reviewer.
+
+### Stage 6 plan: install and upgrade
+
+#### 0. What I checked by running it (this machine, 2026-12-18, scratch output under %TEMP% only)
+
+| Check | Result |
+| --- | --- |
+| PyInstaller 6.22.3 on Python 3.15.0, one-folder build, `--collect-data manual_assistant` | Builds in 70 s. The bundle runs: `add`, `search`, `list`, and `serve --no-browser`. `/`, `/library`, `/settings`, `/history`, `/static/htmx.min.js`, `/static/pdf.worker.min.mjs` and `/pdf?name=…` all return 200. |
+| Data files in the bundle | `manual_assistant/web/templates/*`, `static/*` (PDF.js too), `pdfminer/cmap`, `pypdfium2_raw/pdfium.dll` and numpy all arrive. hooks-contrib 2026.11 already has hooks for pdfminer, pypdfium2, pypdfium2_raw, uvicorn, pydantic and numpy, so no hidden imports were needed. |
+| Size | 216 MB at first: the dev `.venv` still has Streamlit's pandas and pyarrow (84 MB + 14 MB). With `excludes` the build is **112 MB unpacked and a 55 MB zip**. |
+| `copy_metadata("manual-assistant", recursive=True)` | Copies the dist-info of all 30 runtime distributions, including 77 licence files. No dev tools come along. |
+| Spawn in the frozen app, 20-page PDF with a captioned ruled table | **With** `freeze_support()`: the workers run and the rows come out as `VBAT \| 1.65 \| 3.6`. **Without** it, every child hits argparse (`invalid choice: 'parent_pid=…'`), and ingest's BrokenProcessPool fallback still reads the tables in-process. Exit code is 0 and there is no warning, so checking the indexed text alone cannot catch a missing `freeze_support`. The self-test needs its own spawn check (section 3). |
+| Read-only `library.sqlite` (`os.chmod(p, stat.S_IREAD)`, Windows) | Today `Library()` raises `sqlite3.OperationalError: attempt to write a readonly database` (`sqlite_errorcode` 8, `SQLITE_READONLY`) from the UPDATE in `__init__`. So the read-only case can be simulated portably on Windows and on non-root POSIX. |
+| New action pins (looked up with `gh api …/git/ref/tags/…`; both are lightweight tags, so the SHA is the commit) | `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2` (node24). `actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2` (node24). Existing pins stay: checkout v4.4.0, setup-python v5.6.0. |
+| Repo | Public, and private vulnerability reporting is **enabled**, so SECURITY.md can point to it. No tags exist yet. pipx and uv are not installed here. |
+| `.gitignore` | Has `data/`, which ignores **any** directory named `data`, so the fixture cannot live under `tests/data/`. |
+| Python's licence | `sys.base_prefix/LICENSE.txt` exists and can be copied into the zip. |
+
+#### 1. Routes
+
+**Developers (README gives exactly this):**
+```powershell
+pipx install git+https://github.com/tyler-macinnis/manual-assistant@v0.2.0
+### or
+uv tool install git+https://github.com/tyler-macinnis/manual-assistant@v0.2.0
+manual-assistant serve
+```
+- Upgrade: run the same command with the new tag and `--force`. The builder checks the flag wording against pipx and uv `--help`.
+- The release wheel also installs: `pipx install manual_assistant-0.2.0-py3-none-any.whl`.
+- From a clone it stays `pip install -e ".[dev]"`.
+- The console script stays `manual_assistant.__main__:main`, which already has its `__main__` guard.
+
+**Everyone else: Windows zip, PyInstaller one-folder build.**
+- **Build definition:** a spec file, `packaging/manual-assistant.spec`, not command-line flags. It holds excludes, metadata and the `upx=False` setting in one readable place.
+  ```python
+  from PyInstaller.utils.hooks import collect_data_files, copy_metadata
+
+  a = Analysis(
+      ["launch.py"],
+      pathex=[os.path.dirname(SPECPATH)],
+      datas=collect_data_files("manual_assistant")
+      + copy_metadata("manual-assistant", recursive=True),
+      excludes=["pandas", "pyarrow", "pytest", "_pytest", "playwright"],
+  )  # only in a dev .venv
+  exe = EXE(
+      PYZ(a.pure),
+      a.scripts,
+      [],
+      exclude_binaries=True,
+      name="manual-assistant",
+      console=True,
+      upx=False,
+  )
+  coll = COLLECT(exe, a.binaries, a.datas, name="manual-assistant", upx=False)
+  ```
+  - `collect_data_files` brings templates, static files and PDF.js.
+  - The hooks bring pdfminer's cmaps, pdfium.dll and numpy's DLLs.
+  - `copy_metadata` brings the third-party licences.
+- **Entry point:** `packaging/launch.py`, about 15 lines:
+  - It calls `multiprocessing.freeze_support()` first, then `main(sys.argv[1:] or ["serve"])`.
+  - A double-click (no arguments) runs `serve`, which already opens the browser with `webbrowser.open`. With arguments, the exe is the full command line, and `selftest` runs through it.
+  - If it was double-clicked and the exit code is non-zero, or an exception escaped, it prints the error or traceback and then waits on `input("Press Enter to close this window.")`, so a startup error (read-only folder, all ports taken) can be read.
+- **Console window: yes** (`console=True`).
+  - Windowed mode leaves `sys.stdout` as None, which crashes `__main__`'s `reconfigure`, and the user would have no way to stop the app.
+  - `serve` prints `Manual assistant 0.2.0: http://127.0.0.1:8765. Data folder: …. Keep this window open while you use the app; closing it (or Ctrl+C) stops it.`
+- **Zip:** `dist/manual-assistant-0.2.0-windows.zip`. At its root: `manual-assistant.exe`, `_internal/`, `LICENSE.txt` (ours) and `_internal/python-LICENSE.txt`. Windows "Extract All" then gives one folder, `manual-assistant-0.2.0-windows\`.
+- No installer, no admin rights, no UPX. Binding to 127.0.0.1 does not raise a firewall prompt.
+- `run.bat` is deleted, along with its `.gitattributes` line and its README mention.
+
+#### 2. Version, CHANGELOG, workflows
+
+- **One source for the version.**
+  - `manual_assistant/__init__.py` gets `__version__ = "0.2.0"`.
+  - In `pyproject.toml`, `version = "0.1.0"` becomes `dynamic = ["version"]` plus `[tool.setuptools.dynamic] version = {attr = "manual_assistant.__version__"}` (read statically, no import).
+  - `--version` is an argparse `action="version"` that prints `manual-assistant 0.2.0`. `serve` prints the version too.
+  - New extra: `bundle = ["pyinstaller>=6.22.3,<7"]`. It is a build tool, not a runtime dependency. Its licence (GPL-2.0 with the bootloader exception) allows distributing the built app; the PR says so.
+- **`CHANGELOG.md`:**
+  - `## 0.2.0`: the app (Stages 1–6, one line each, user-facing).
+  - `## 0.1.0 - 2026-12-11`: the prototype (Streamlit page, CLI, evals).
+- **`scripts/package.py`** is the one build script for the PR job, the release and the conductor. It refuses to run off Windows, and:
+  1. If `GITHUB_REF_TYPE == "tag"`, refuses unless `GITHUB_REF_NAME == f"v{__version__}"`.
+  2. Refuses unless `CHANGELOG.md` has `## {__version__}`.
+  3. Runs `python -m PyInstaller --noconfirm --clean --distpath build/bundle --workpath build/pyinstaller packaging/manual-assistant.spec`.
+  4. Runs `build/bundle/manual-assistant/manual-assistant.exe selftest` (timeout 600 s, must exit 0).
+  5. Copies the two licence files in, then `shutil.make_archive` builds the zip into `dist/`.
+  6. Runs `pip wheel . --no-deps -w dist`.
+  7. Writes `dist/SHA256SUMS.txt` (the binaries are unsigned).
+  - `.gitignore` adds `build/` and `dist/`.
+- **`ci.yml`:**
+  - `tests` gets `runs-on: ${{ matrix.os }}`, `fail-fast: false`, `os: [ubuntu-latest]` × `["3.12", "3.14"]`, and `include: {os: windows-latest, python-version: "3.14"}`. The Playwright and pytest steps stay as they are.
+  - New job `windows-zip` (windows-latest, 3.14): checkout and setup-python with the existing pins, then `pip install ".[bundle]"`, then `manual-assistant selftest` (the non-editable install, so the wheel route and its package data are tested), then `python scripts/package.py`. Last, `upload-artifact` (pinned) with `dist/*.zip`, `retention-days: 7` and `if-no-files-found: error`. That artifact is what Tyler downloads for the manual checks; nothing is published.
+  - Top-level `permissions: contents: read` stays.
+- **`release.yml`** (written, never triggered):
+  - `on: push: tags: ["v*"]`, top-level `permissions: contents: read`.
+  - Job `build` (windows-latest, 3.14): the same steps as `windows-zip`, then upload `dist/*` as artifact `release`.
+  - Job `publish` (`needs: build`, ubuntu-latest, `permissions: contents: write`): no checkout, so it runs no repository code. It downloads the artifact (pinned), then runs:
+    ```sh
+    gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+      --title "Manual assistant ${GITHUB_REF_NAME#v}" --notes "What changed: CHANGELOG.md. The Windows zip is not code-signed; see the README."
+    ```
+    with `GH_TOKEN: ${{ github.token }}`.
+  - No new third-party action beyond the two official artifact actions.
+
+#### 3. The packaged self-test
+
+`manual-assistant selftest` is a visible subcommand: "check this install works, with a built-in stand-in for the model; touches no data folder". Its code is in the new `manual_assistant/selftest.py` (`run() -> int`).
+
+- **PDF generator:** `git mv tests/pdfgen.py manual_assistant/pdfgen.py`, so the bytes are unchanged and the chunk reference test still holds. Then sed the imports in `tests/*.py`, `evals/make_fixture.py` and `scripts/benchmark.py`. pypdf is already a core dependency.
+- **Stand-in client** (in selftest.py, in-process):
+  - Models `selftest-chat` (completion) and `selftest-embed` (embedding). Embeddings are a crc32 bag of words.
+  - `chat` finds the `<excerpt id="…">` whose text contains `VBAT` and returns `{"answer": "VBAT is 1.65 V to 3.6 V.", "chunk_ids": [id]}`.
+- **Steps** (fail by raising, so the traceback names the missing module; no `assert`):
+  1. **Spawn check.** Use `ProcessPoolExecutor(1, mp_context=get_context("spawn"), initializer=ingest._open_tables, initargs=(pdf,))`, submit `ingest._worker_tables(<table page>)`, and require the VBAT row. This is the only check that catches a missing `freeze_support` (section 0). It also loads pdfplumber, pdfminer and pypdfium2 in a child.
+  2. In `tempfile.TemporaryDirectory(ignore_cleanup_errors=True)`, call `create_app(tmp/"data", stand_in)` with an explicit path, so `--data` and `MANUAL_ASSISTANT_DATA` are ignored. Set both models.
+  3. Run `indexer.add("selftest.pdf", pdf)` and `indexer.wait(120)`. The PDF has 20 pages (more than `POOL_PAGES` 16) and a "Table 1." ruled table (Courier). Require the document `ready`, no warnings, and `VBAT | 1.65 | 3.6` in a chunk. Table reading with spawned workers runs here.
+  4. Start uvicorn on `bind_local(0, 1)` in a thread, as `tests/web.py` `live()` does, and talk to it with `http.client`, not urllib, which conftest blocks:
+     - GET `/`, `/static/htmx.min.js`, `/static/pdf.min.mjs`, `/static/pdf.worker.min.mjs` and `/static/viewer.js`: each must return 200.
+     - POST `/ask` with the question, `Origin` and `X-CSRF-Token = app.state.csrf`.
+     - Poll `/ask/{job}` until there is no `hx-get="/ask/`.
+     - Require the answer text and its citation.
+     - GET `/source/{id}/0`: must return 200.
+  5. Stop the server, call `close(app)`, print `Self-test passed: manual-assistant 0.2.0, N s`, return 0.
+- **Tests:** `tests/test_selftest.py`.
+  - `main(["selftest"]) == 0` and the output says passed. It runs in all three CI legs, and conftest's model-server block fails it if it ever reaches Ollama.
+  - `main(["--version"])` prints `manual-assistant 0.2.0`.
+- CI runs the frozen self-test on Windows (section 2).
+
+#### 4. Upgrade safety
+
+- **Backup before migrating** (`library.py`):
+  - `migrate(db, migrations=MIGRATIONS, backups: Path | None = None)`. When a step is pending **and** the database already has tables, it calls `db.backup(sqlite3.connect(dest))` (a consistent copy) before the first step.
+  - The copy goes to `<data>/backups/library-{UTC %Y%m%dT%H%M%SZ}-v{old}.sqlite`. The timestamp comes first, so names sort by time.
+  - Keep `BACKUPS = 3`, the newest by name; delete the older ones.
+  - If the backup fails, raise `LibraryError` and do not migrate.
+  - A fresh, empty database gets no backup.
+  - `Library.__init__` passes `backups=self.data / "backups"`.
+- **Stage 1 folder fixture:** `tests/stage1_folder/` (`library.sqlite` plus `pdfs/<sha>.pdf`). The conductor or the unit agent makes it honestly:
+  1. `git worktree add %TEMP%\ma-stage1 stage-1-library` (commit 8f312ec).
+  2. From the main `.venv`, run a scratch script that puts the worktree first on `sys.path` and checks `manual_assistant.__file__` points into it. The script uses that branch's `Library`, `tests/fakes.FakeClient` and `tests/pdfgen.make_pdf`: a 2-page PDF ("The HSI oscillator runs at 16 MHz."), `set_settings(chat_model="fake-chat", embed_model="fake-embed")`, `add`, `process` (writes Cache's `vectors`), and `ask` once with a scripted reply citing `tiny:0`, so history has a row. Then `close()`.
+  3. Copy the folder into `tests/stage1_folder/`, then remove the worktree.
+  4. Record the commands in STATUS and in the test's docstring. No ST documents are involved.
+  - `.gitattributes` adds `*.sqlite binary` and `*.pdf binary`, because CRLF conversion would break the stored SHA.
+- **`tests/test_upgrade.py`:**
+  - Copy the fixture to `tmp_path`, never opening it in place. Open `Library(copy, FakeClient())`. Check:
+    - the document is found (queued because the chunker changed);
+    - after `process()` it is `ready`, and `search("HSI")` finds it;
+    - history and settings survived;
+    - `pdf_path` works;
+    - `backups/` holds exactly one file whose `PRAGMA user_version` is 1.
+  - Opening the copy again makes no new backup.
+  - With 4 old backups present, a migration leaves 3.
+  - A failed backup (monkeypatched) leaves `user_version` unchanged.
+
+#### 5. Clear messages (each with a test)
+
+1. **Ollama stops mid-question** (the query embedding succeeds, the chat call fails).
+   - `ask()` already returns the passages plus `"{exc}. These are the matching passages. Check Ollama…"`. No library change.
+   - Test in `tests/test_web_messages.py`, using an inline FakeClient subclass whose `chat` raises `AIError("could not reach Ollama at http://fake (is it running?)")`: the Ask page is 200, shows "could not reach Ollama", "These are the matching passages" and the retrieved passage, contains no "Traceback", and the mode is hybrid.
+2. **Chosen model removed.**
+   - In `client.py`, the 404 message becomes `model X is not installed: ollama pull X, or choose another in Settings`.
+   - Update the case in `test_client.py`. A web test shows it on the Ask page, with passages.
+   - The embedding-model case already reads "The embedding request failed (…), so search is by keyword only"; the test checks it too.
+3. **Read-only data folder.**
+   - In `Library.__init__`, wrap mkdir, connect, migrate (with its backup), Cache and the UPDATE. Convert `OSError` from mkdir, and `sqlite3.OperationalError` whose `sqlite_errorcode & 0xFF` is in (8 READONLY, 14 CANTOPEN), into a `LibraryError`: `The data folder X cannot be written, so the library cannot open. Make it writable, or use another folder: set MANUAL_ASSISTANT_DATA (or --data DIR on the command line).`
+   - Every CLI command, `add` included, and `serve` already print a `LibraryError` and exit 1. The zip's launcher then waits for Enter.
+   - In the app, `upload()` catches `OSError` from `mkstemp` and puts the same message in the refused list (no 500).
+   - Tests:
+     - real: `os.chmod(library.sqlite, S_IREAD)`, then `main(["--data", d, "list"])` and `"serve"` both return 1 with the message and no traceback. Skip when `os.access` still says writable (root). Restore the mode in `finally`.
+     - portable directory case: monkeypatch `Path.mkdir` to raise `PermissionError`.
+     - web upload case: monkeypatch `tempfile.mkstemp` in `library_page`.
+   - The newer-folder message in `migrate` drops the wrong `pip install -U` (the package is not on PyPI): `…written by a newer version of Manual assistant. Use that version or a later one (the latest zip, or the developer install), or another data folder.`
+4. **CLI wording in the app (cheap: one filter).**
+   - `for_app(text) -> str` in `web/core.py`, a list of about 8 `(regex, replacement)` pairs. It returns a plain `str`, never `Markup`, so autoescape stays on. Registered as the Jinja filter `app`. Examples:
+     - `(manual-assistant models --test)` → `(Test in Settings)`
+     - `: manual-assistant add FILE.pdf` → ` on the Library page`
+     - `See the names: manual-assistant list` and ` (manual-assistant list)` → removed
+     - `for example: manual-assistant settings --x ` → `for example: `
+     - `manual-assistant settings --chat-model NAME (see manual-assistant models)` → `choose one in Settings`
+     - `manual-assistant remove X` → `remove X on the Library page`
+     - `run the command again` → `use Try again` (this folds in library_page's existing `.replace`)
+   - Apply it to `a.message`, `a.note`, the settings error, the library note, refused reasons and `doc.error`.
+   - Old history entries get the new wording too, because the filter runs at render time.
+   - Test: an `ast` walk over every string and f-string in `library.py` containing `"manual-assistant "` (placeholders filled with `X`) asserts that none survives `for_app`. A future CLI-worded message without a rewrite then fails. The hostile test must still pass.
+
+#### 6. Docs
+
+- **README** (rewritten for an application):
+  - What it is (drop "prototype"); keep the screenshot (Stage 7 retakes it).
+  - Install: the Windows zip first (Releases, Extract All, double-click; SmartScreen "More info, then Run anyway"; the console window and how to stop the app; Smart App Control may block unsigned apps, use the developer route then), then the developer route.
+  - Ollama and models are not bundled: the first-run panel, `ollama pull`, Settings with Test.
+  - Adding documents (refused scans, non-PDFs, 500 MB).
+  - Asking, reading citations (the viewer and the browser's viewer), notices, "I couldn't find that", passages without a chat model, keyword-only notes.
+  - Your data: the per-OS paths, `MANUAL_ASSISTANT_DATA`/`--data`; upgrading by replacing the folder; backups in `backups\` and how to restore one; removing the app leaves `%LOCALAPPDATA%\manual-assistant`, delete it to remove the library.
+  - The command line, briefly.
+  - "Models and evals" unchanged as the dated snapshot, plus a line in "What has changed since".
+  - Tests and CI: Windows, the self-test, the release workflow.
+  - Limitations, plus: unsigned, Windows-only zip, about 55 MB, a second copy takes the next port.
+  - License: the bundled third-party licences live in `_internal\*.dist-info`.
+- **SECURITY.md:**
+  - Reporting: GitHub private vulnerability reporting (enabled). Supported: the latest release.
+  - Untrusted PDFs: pypdf, pdfplumber/pdfminer.six (pinned floor; spawned workers are not a sandbox), PDF.js in a worker with `default-src 'none'`, the viewer CSP and `sandbox allow-scripts allow-same-origin`, scripting and eval off, the PDF.js upgrade steps (integrity, hashes, eval greps, span-count guard, browser test). Prompt injection can steer an answer, but only validated, cited text is shown.
+  - The local server: 127.0.0.1 only, Host, Origin, CSRF, CSP and headers, no CORS, size limits, no outbound request except the Ollama address (no proxy, no redirects). A remote Ollama address receives your document text. Other programs running as you can read the pages. Filtering proxies (AdGuard) can rewrite the CSP.
+  - What is stored and where: `library.sqlite` (chunks, vectors, settings, every question and answer), `pdfs/`, `uploads/`, `backups/`; nothing is encrypted; removing the app keeps the folder.
+  - The zip: unsigned; check it against `SHA256SUMS.txt`.
+- **docs/MANUAL-CHECKS.md:** the clean-machine walk-through, on a second Windows user account if no spare PC:
+  1. Download the zip (PR artifact or release) and Extract All.
+  2. Double-click; get through SmartScreen; the console shows the URL, the data folder and the version, and the browser opens.
+  3. First run with no Ollama: the panel's steps. Install Ollama, pull the models, Check again.
+  4. Choose models and Test them; add a PDF; ask; the citation opens the viewer.
+  5. Close the window: the tab stops answering. Reopen: library and history are there.
+  6. Replace with a newer build (a later CI artifact) in a new folder, then delete the old one: the library is there and the console shows the new version.
+  7. Delete the app folder: `%LOCALAPPDATA%\manual-assistant` remains.
+  8. The pipx and uv commands once `v0.2.0` exists.
+- **CHANGELOG.md:** section 2.
+- **CLAUDE.md:**
+  - Commands: `pip install -e ".[dev,bundle]"`, `python scripts/package.py`, `manual-assistant selftest`, `--version`.
+  - Architecture: `selftest.py`, `pdfgen.py` now in the package, `packaging/`, `backups/`.
+  - Rules: the launcher's `freeze_support` and the self-test's spawn check; back up before migrating; `tests/stage1_folder` is never regenerated or edited; one version in `__init__`, and `package.py` checks the tag and the CHANGELOG; the release workflow is the only job with write permission.
+
+#### 7. Build units (disjoint files, in order) and tests
+
+| # | Unit | Files | Tests |
+| --- | --- | --- | --- |
+| U1 (first) | Version, self-test, pdfgen move | `__init__.py`, `pyproject.toml` (dynamic version, `bundle` extra), `__main__.py` (`--version`, `selftest`), `web/__init__.py` (serve's line), new `selftest.py`, `git mv tests/pdfgen.py manual_assistant/pdfgen.py` plus import lines in `tests/*`, `evals/make_fixture.py`, `scripts/benchmark.py` | new `tests/test_selftest.py` |
+| U2 | Upgrade safety and read-only startup | `library.py` (backup, read-only `LibraryError`, newer-folder wording), `tests/stage1_folder/**`, `.gitattributes` (binary lines; drop `*.bat`) | new `tests/test_upgrade.py` (fixture, backups, keep 3, failed backup, read-only CLI and serve, mkdir) |
+| U3 | Messages in the app | `client.py` (404 wording), `web/core.py` (`for_app`), `web/library_page.py` (mkstemp; old replace removed), `templates/_answer.html`, `settings.html`, `library.html`, `_docs.html`, `_status.html` | `tests/test_client.py` (404 case), new `tests/test_web_messages.py` (mid-question, model removed, upload read-only, ast walk) |
+| U4 | Packaging and CI | new `packaging/launch.py`, `packaging/manual-assistant.spec`, `scripts/package.py`, `.github/workflows/ci.yml`, new `.github/workflows/release.yml`, delete `run.bat`, `.gitignore` | CI itself; `package.py` locally |
+| U5 (last) | Docs | `README.md`, new `SECURITY.md`, new `CHANGELOG.md`, `docs/MANUAL-CHECKS.md`, `CLAUDE.md` | none |
+
+U2, U3 and U4 run in parallel after U1 is integrated. After integrating U1, the conductor runs `pip install -e ".[dev,bundle]"` so the editable metadata says 0.2.0, which `copy_metadata` reads.
+
+**What the conductor runs for real (after U5):**
+1. Gates: `pytest`, `ruff check .`, `ruff format --check .`, `keyword-check`.
+2. `python scripts/package.py` on Python 3.15: the bundle builds, the frozen `selftest` exits 0, and the zip, wheel and SHA256SUMS land in `dist/`. Record the zip size.
+3. Unzip into `%TEMP%\ma-zip-a`.
+   - Set `MANUAL_ASSISTANT_DATA=%TEMP%\ma-run` and run `manual-assistant.exe` with no arguments (the double-click path). Read the URL from the console, open it in the Browser pane, add a generated PDF through the Library page, and ask: a real Ollama question if Ollama answers (the "one extra check"), else rely on the self-test. Stop it.
+   - Unzip again into `%TEMP%\ma-zip-b`, delete `-a`, start `-b` on the same folder: the library is still there.
+4. Run `ma-zip-b\manual-assistant.exe --data <copy of tests/stage1_folder> list`: the frozen build upgrades a Stage 1 folder, finds its document and writes `backups\`.
+5. Make the temp `library.sqlite` read-only and start with no arguments, piping Enter: the clear message, then the pause, and no traceback.
+6. Optional: `pip install pipx` into `.venv`, then `PIPX_HOME`/`PIPX_BIN_DIR` under `%TEMP%`, `pipx install <repo>`, and `manual-assistant selftest`.
+7. Push and check that the `windows-zip` job and the Windows test leg are green. Never push a tag.
+
+#### 8. Risks and decisions
+
+| # | Risk or decision | Recommendation |
+| --- | --- | --- |
+| 1 | PyInstaller on Python 3.15 | Verified with 6.22.3 here. CI and the release use 3.14. Pin `>=6.22.3,<7` in the `bundle` extra. |
+| 2 | Bundle size: 112 MB unpacked, 55 MB zip | Accept. Do not trim PIL or cryptography (pdfplumber and pdfminer import them); the self-test would catch a bad trim, but the saving is not worth it. |
+| 3 | The dirty local `.venv` (Streamlit leftovers) pulls in pandas and pyarrow (+100 MB) | `excludes` in the spec. A clean CI venv does not need it, but local and CI bundles then match. |
+| 4 | Spawn in the frozen app | `freeze_support()` in `launch.py`, verified. A missing call is silent (ingest falls back in-process), so the self-test spawns a worker directly. |
+| 5 | SmartScreen, Smart App Control, antivirus false positives on an unsigned PyInstaller exe | Per the plan's default: no signing. One-folder build, no UPX, `SHA256SUMS.txt`. Document "More info, then Run anyway", and the developer route if Smart App Control blocks it. A false positive is reported to Microsoft by Tyler. |
+| 6 | Windows CI differences | Low risk: the suite already passes on Windows locally, and the chmod simulation works on Windows. `fail-fast: false`, so the Ubuntu legs still report. |
+| 7 | CI time | Two extra Windows jobs (tests about 6 min, zip about 5 min), in parallel. Accept; no caching. |
+| 8 | Unlocked Python dependencies in the zip | Accept for 0.2.0: the self-test gates the build, and the dist-info shows the versions. A lock file is out of scope. |
+| 9 | Closing the console window kills the process | SQLite commits are atomic and embedding resumes by batch (Stage 3). Document it. |
+| 10 | A second double-click starts a second server on the next port | Accept (the existing Stage 2 shortcut). README and MANUAL-CHECKS mention it. |
+| 11 | README pipx/uv commands cannot run until the tag exists | Verify `pipx install <repo path>` here (real run step 6). The git+tag form goes in MANUAL-CHECKS. |
+| 12 | `data/` in `.gitignore`; CRLF conversion of binary files | Fixture folder named `stage1_folder`; `*.sqlite` and `*.pdf` marked binary. |
+| 13 | Licences in the zip | `copy_metadata(recursive=True)` (77 files, verified), plus our LICENSE and Python's LICENSE at the zip root and in `_internal`. |
+| 14 | Release notes | A pointer to CHANGELOG.md, not extracted text. The release is created directly, not as a draft, per the spec. |
+
+I did not build or run anything outside these: I did not write the self-test or any workflow, and did not check pipx or uv flags. The stage-1 fixture script is unrun, but the stage-1 `Library` and `FakeClient` signatures match what it needs.
+
+Risk for the conductor: the local `.venv`'s editable metadata reports 0.1.0 until `pip install -e ".[dev,bundle]"` is re-run after U1. The prototype bundles are about 220 MB under `C:\Users\thmac\AppData\Local\Temp\claude\s\447590510873\scratchpad\pyi`, safe to delete.
+
+#### Amendments after the plan check
+
+A fresh reviewer checked the plan. These override it:
+
+1. **The self-test never opens a data folder it was not given.** `main()` dispatches `selftest` before any `Library` is built, next to `serve`. `test_selftest` asserts the conftest folder (`tmp_path/"data"`) does not exist afterwards.
+2. **Every real-run start without arguments sets `MANUAL_ASSISTANT_DATA` in the same command**, and the conductor checks before and after the run that `%LOCALAPPDATA%\manual-assistant` has not changed (exists or not, mtime).
+3. `packaging/launch.py` puts `freeze_support()` and `main(...)` inside `if __name__ == "__main__":`. It waits on `input()` only when it was started without arguments, so a spawned child never waits. It prints errors through `__main__.say`, so `_plain()` covers this surface. One small test loads it with `main` and `input` monkeypatched.
+4. **Message tests prove the app's own wording**: the model-removed and embedding-removed cases run the real `OllamaClient` (`client=None`) with `manual_assistant.client._open` stubbed to answer `/api/tags` and `/api/show` and raise `HTTPError(404)` for `/api/chat` or `/api/embed`; they assert the new wording on the Ask page and "(not installed)" in Settings. Mid-question: a `chat_fails` flag on `FakeClient`; assert "These are the matching passages", the passage, hybrid mode, "Test in Settings", and no "manual-assistant" in the HTML.
+5. MANUAL-CHECKS step 6 checks that the library survives a replacement; the version line stays 0.2.0. Upgrading an older folder is proven by the frozen run on the Stage 1 fixture and by `test_upgrade`.
+6. The release `build` job runs `pytest` before packaging. Needs Tyler: a tag ruleset for `v*` so only he can push release tags.
+7. `persist-credentials: false` on `actions/checkout` in `windows-zip` and the release `build`; uploads are `dist/*` only. `ci.yml` keeps `on: push` with no tag filter.
+8. Spawn check: `result(timeout=60)`; the rows are matched as cells `["VBAT", "1.65", "3.6"]`.
+9. The self-test also GETs `/library`, `/settings` and `/history`, and uploads the PDF as a multipart POST to `/library/upload` (the user's path, with `uploads/`), not `indexer.add`.
+10. serve's `uvicorn.Config(...)` moves into `_config(app, port)`, used by `serve()` and by the self-test.
+11. package.py runs the frozen self-test with `PATH` cut to `%SystemRoot%\System32;%SystemRoot%`, so a DLL left out of the bundle cannot load from the runner's Python.
+12. `test_upgrade` first asserts the fixture is Stage 1: `user_version == 1`, no `chunk_vectors` table; right after `Library()` opens the copy and before `process()`, `chunk_vectors` has a row (the migration converted Stage 1's vectors); the backup holds the `documents` row. The generating script is saved as `tests/stage1_folder/README.md` with the commands, and no `-wal`, `-shm` or `-journal` file is in the fixture.
+13. Backups: prune only `library-*.sqlite`; close the destination connection; delete a partial file when the backup fails; a permission failure gives the read-only message.
+14. package.py deletes `build/` first, and refuses unless `importlib.metadata.version("manual-assistant") == __version__`.
+15. The ast walk is backed by rendering an Ask page with the Ollama hint and the still-indexing note and a Library page refusal, and asserting "manual-assistant" is absent from the HTML.
+16. `--version` test uses `pytest.raises(SystemExit)` and capsys. The read-only `serve` test passes `--no-browser` and checks return code 1, the message, the folder path and `MANUAL_ASSISTANT_DATA` in it.
+17. The self-test keeps its own small stand-in client (about 15 lines), because `tests/` is not shipped in the zip.
+18. Units: U1 first; then U2, U3 and U4 in parallel; then U5 (docs).
 
 ## Stage 7: clean up
 
@@ -2128,6 +2420,7 @@ Branch `stage-7-cleanup`. Status: not started.
 
 ## Needs Tyler
 
+- Add a tag ruleset for `v*` on GitHub so only you can push release tags (the release workflow publishes on any `v*` tag).
 - AdGuard on this machine rewrites the app's Content-Security-Policy in Edge and Chrome and injects a script into every page. Exclude `127.0.0.1` from its filtering if you want the policy as the app sends it.
 - Add RM0090 through the app (Tyler said he would). Steps in `docs/MANUAL-CHECKS.md`.
 - Open a citation in Edge and check the highlight by eye. Steps in `docs/MANUAL-CHECKS.md`.
