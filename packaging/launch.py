@@ -1,4 +1,4 @@
-"""The Windows zip's entry point. A double-click (no arguments) runs serve; with arguments the
+"""The Windows exe's entry point. A double-click (no arguments) runs serve; with arguments the
 exe is the whole command line, so `manual-assistant.exe selftest` works too."""
 
 import multiprocessing

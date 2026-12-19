@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 - 2026-12-18
+
+- Windows: the app is one file, `manual-assistant-0.3.0.exe`, in place of the zip. Download it
+  and double-click it; there is nothing to extract. It starts a few seconds slower than the
+  zip did, while it unpacks itself.
+- The app has its own icon, on the exe and in the browser tab.
+
 ## 0.2.0 - 2026-12-18
 
 - You choose the chat and embedding models from those your Ollama has; the app only

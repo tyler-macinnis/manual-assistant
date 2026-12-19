@@ -1,4 +1,4 @@
-# PyInstaller build of the Windows zip, one folder. Run it through scripts/package.py.
+# PyInstaller build of the Windows exe, one file. Run it through scripts/package.py.
 import os
 import sys
 
@@ -11,19 +11,22 @@ a = Analysis(
     ["launch.py"],
     pathex=[ROOT],
     # Templates, static files and PDF.js; the dist-info of every runtime dependency, which
-    # carries their licences. Hooks bring pdfminer's cmaps, pdfium.dll and numpy's DLLs.
+    # carries their licences, and ours and Python's. Hooks bring pdfminer's cmaps, pdfium.dll
+    # and numpy's DLLs.
     datas=collect_data_files("manual_assistant")
-    + copy_metadata("manual-assistant", recursive=True),
+    + copy_metadata("manual-assistant", recursive=True)
+    + [(os.path.join(ROOT, "LICENSE"), "."), (os.path.join(sys.base_prefix, "LICENSE.txt"), "python")],
     # Never imported by the app; the release job installs the dev extra alongside.
     excludes=["pytest", "_pytest", "playwright"],
 )
-exe = EXE(
+EXE(
     PYZ(a.pure),
     a.scripts,
+    a.binaries,
+    a.datas,
     [],
-    exclude_binaries=True,
     name="manual-assistant",
+    icon=os.path.join(ROOT, "manual_assistant", "web", "static", "icon.ico"),
     console=True,  # the window shows the address and is how the app is stopped
     upx=False,  # packed exes draw more antivirus false positives
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="manual-assistant", upx=False)

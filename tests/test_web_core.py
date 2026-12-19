@@ -102,7 +102,7 @@ def test_base_page_shell():
     (body,) = [a for t, a in tags if t == "body"]
     assert json.loads(body["hx-headers"]) == {"X-CSRF-Token": "TOKEN"}
     assert [a["src"] for t, a in tags if t == "script"] == ["/static/htmx.min.js"]
-    assert [a["href"] for t, a in tags if t == "link"] == ["/static/app.css"]
+    assert [a["href"] for t, a in tags if t == "link"] == ["/static/app.css", "/static/icon.ico"]
     assert ("a", {"class": "skip", "href": "#main"}) in tags
     assert ("main", {"id": "main"}) in tags
     assert ("a", {"href": "/library", "aria-current": "page"}) in tags

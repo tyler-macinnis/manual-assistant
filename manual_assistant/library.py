@@ -124,7 +124,7 @@ def migrate(
     if version > len(migrations):
         raise LibraryError(
             "This data folder was written by a newer version of Manual assistant. Use that "
-            "version or a later one (the latest zip, or the developer install), or another data "
+            "version or a later one (the latest exe, or the developer install), or another data "
             "folder: set MANUAL_ASSISTANT_DATA (or --data DIR on the command line)."
         )
     if (

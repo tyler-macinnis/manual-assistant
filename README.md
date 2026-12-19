@@ -14,11 +14,10 @@ unless you point it at an Ollama on another one.
 
 **Windows:** open the
 [latest release](https://github.com/tyler-macinnis/manual-assistant/releases/latest), download
-the `manual-assistant-<version>-windows.zip` under **Assets**, right-click it, **Extract All**,
-and double-click `manual-assistant.exe` in the folder it makes. The app opens in your browser.
-There is no installer and no admin rights are needed.
+`manual-assistant-<version>.exe` under **Assets** and double-click it. The app opens in your
+browser. There is no installer and no admin rights are needed.
 
-The zip is not code-signed, so Windows warns about it: on "Windows protected your PC", click
+The exe is not code-signed, so Windows warns about it: on "Windows protected your PC", click
 **More info**, then **Run anyway**. If Smart App Control blocks it, use the install below.
 
 A console window stays open while the app runs; close it to stop the app.
@@ -69,15 +68,15 @@ Your documents, settings and history are kept in one folder:
 | macOS | `~/Library/Application Support/manual-assistant` |
 | Linux | `~/.local/share/manual-assistant` |
 
-- **Upgrade:** close the app, extract the new zip to a new folder, and start it from there
+- **Upgrade:** close the app, download the new exe, start it, and delete the old one
   (with pipx: `pipx reinstall manual-assistant`). Your library stays. Before an upgrade changes
   the library's format, a copy is saved in `backups` in that folder.
-- **Uninstall:** delete the app folder (or `pipx uninstall manual-assistant`). Delete the data
+- **Uninstall:** delete the exe (or `pipx uninstall manual-assistant`). Delete the data
   folder too to remove your library.
 
 ## Command line
 
-The same commands work with the zip's `manual-assistant.exe` from a terminal:
+The same commands work with the exe from a terminal (`.\manual-assistant-<version>.exe ask ...`):
 
 ```powershell
 manual-assistant add manual.pdf
@@ -93,7 +92,7 @@ manual-assistant --help
   read as loose text, so that is where wrong answers are most likely.
 - Revision-history and contents pages are not indexed.
 - The library is held in memory and is sized for a few thousand pages.
-- The Windows zip is not code-signed.
+- The Windows exe is not code-signed.
 
 How the app works, how its models were evaluated, and how to build it:
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Security: [SECURITY.md](SECURITY.md). Changes:
@@ -102,4 +101,4 @@ How the app works, how its models were evaluated, and how to build it:
 ## License
 
 [MIT](LICENSE). The bundled htmx (0BSD), PDF.js (Apache-2.0) and the Python libraries in the
-zip keep their own licences, which ship with them.
+exe keep their own licences, which ship with them.
