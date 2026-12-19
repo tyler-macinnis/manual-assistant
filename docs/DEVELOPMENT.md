@@ -259,9 +259,6 @@ server. `tests/test_web_browser.py` opens the source viewer in a real Chromium; 
 one-time `python -m playwright install chromium` and is skipped, with that command as the
 reason, when Chromium is missing.
 
-Before a release, run the checks in [docs/MANUAL-CHECKS.md](MANUAL-CHECKS.md). They need
-a clean Windows machine and cover what the tests cannot.
-
 GitHub Actions runs CI on every pull request and every push to main (other branches can be run
 by hand from the Actions tab). It has two jobs:
 
