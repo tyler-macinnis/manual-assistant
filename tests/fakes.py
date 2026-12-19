@@ -4,22 +4,48 @@ from __future__ import annotations
 
 import zlib
 
+from manual_assistant.client import AIError
 from manual_assistant.index import tokenize
 
 DIM = 64
 
 
 class FakeClient:
-    def __init__(self, replies: list[str] | None = None) -> None:
+    """models maps each installed name to the capabilities Ollama reports (None: not reported).
+
+    Set down to make every call fail as if Ollama were not running, or embed_fails
+    to make only embedding requests fail.
+    """
+
+    def __init__(
+        self, replies: list[str] | None = None, models: dict[str, list[str] | None] | None = None
+    ) -> None:
         self.replies = list(replies or [])
+        self.models = (
+            {"fake-chat": ["completion"], "fake-embed": ["embedding"]} if models is None else models
+        )
+        self.down = False
+        self.embed_fails = False
         self.embed_calls: list[list[str]] = []
         self.chat_calls: list[list[dict[str, str]]] = []
 
+    def _check(self) -> None:
+        if self.down:
+            raise AIError("could not reach Ollama at http://fake (is it running?)")
+
     def list_models(self) -> list[str]:
-        return ["fake-chat", "fake-embed"]
+        self._check()
+        return list(self.models)
+
+    def capabilities(self, model: str) -> list[str] | None:
+        self._check()
+        return self.models.get(model)
 
     def embed(self, model: str, texts: list[str]) -> list[list[float]]:
         """A bag of words hashed into DIM buckets: texts sharing words are close."""
+        self._check()
+        if self.embed_fails:
+            raise AIError("Ollama returned HTTP 500: fake embedding failure")
         self.embed_calls.append(texts)
         vectors = []
         for text in texts:
@@ -30,5 +56,6 @@ class FakeClient:
         return vectors
 
     def chat(self, model, messages, response_format=None) -> str:
+        self._check()
         self.chat_calls.append(messages)
         return self.replies.pop(0)

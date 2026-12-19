@@ -149,3 +149,25 @@ def test_hybrid_keeps_a_chunk_only_one_search_is_sure_of():
     index = Index(chunks, vectors, lambda q: [1.0, 0.0])
     assert "d:0" in [c.id for c in index.search("voltage rail", k=5)]
     assert len(index.search("voltage rail", k=5)) == 5
+
+
+def test_cache_remove_and_embedded(monkeypatch):
+    cache = Cache(":memory:")
+    a = cache.load(make_pdf([["1 Intro", "Some text here."] * 2]), "a")
+    b = cache.load(make_pdf([["1 Other", "Different words there."] * 2]), "b")
+    build_index([a, b], cache, FakeClient(), "fake-embed")
+    cache.vectors(a, "nomic-embed-text", FakeClient())
+    assert cache.embedded("fake-embed") == {a.sha256, b.sha256}
+    assert cache.embedded("nomic-embed-text") == {a.sha256}
+    assert cache.embedded("other-embed") == set()
+
+    # Vectors vectors() would not use are not counted: cut short, or from another chunker.
+    cache.db.execute("UPDATE vectors SET data = x'00' WHERE sha = ?", (b.sha256,))
+    assert cache.embedded("fake-embed") == {a.sha256}
+    with monkeypatch.context() as patch:
+        patch.setattr("manual_assistant.index.CHUNKER_VERSION", 99)
+        assert cache.embedded("fake-embed") == set()
+
+    cache.remove("a")
+    assert [d.name for d in cache.documents()] == ["b"]
+    assert cache.db.execute("SELECT DISTINCT sha FROM vectors").fetchall() == [(b.sha256,)]

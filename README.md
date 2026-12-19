@@ -38,6 +38,7 @@ flowchart TD
 | Hybrid retrieval and the SQLite cache | [manual_assistant/index.py](manual_assistant/index.py) |
 | Answering, citation validation, notices | [manual_assistant/answer.py](manual_assistant/answer.py) |
 | `LLMClient` protocol and the Ollama client (standard library only) | [manual_assistant/client.py](manual_assistant/client.py) |
+| The library: data folder, stored PDFs, settings, history | [manual_assistant/library.py](manual_assistant/library.py) |
 | Streamlit UI / command line | [app.py](app.py) / [manual_assistant/\_\_main\_\_.py](manual_assistant/__main__.py) |
 
 ## Run it
@@ -54,19 +55,33 @@ python scripts/fetch_docs.py
 streamlit run app.py
 ```
 
+`pip install -e` also provides the `manual-assistant` command.
+
 On Windows, double-clicking `run.bat` starts the app, and creates `.venv` first
 if it is missing.
 
 In the app, click **Load the ST documents** or upload your own PDFs, then ask.
 The first load reads and embeds the PDFs; later loads come from
-`data/index.sqlite`.
+`data/index.sqlite`. The app has not changed: it keeps its own pickers and its own cache.
 
 From the command line:
 
 ```powershell
-python -m manual_assistant index data/docs/DS8626.pdf data/docs/ES0182.pdf
-python -m manual_assistant ask "Why does my I2C bus stay busy after a reset?"
+manual-assistant add data/docs/DS8626.pdf data/docs/ES0182.pdf
+manual-assistant list
+manual-assistant settings --chat-model qwen2.5:7b --embed-model qwen3-embedding:0.6b
+manual-assistant ask "Why does my I2C bus stay busy after a reset?"
+manual-assistant search "I2C busy flag" -k 5
+manual-assistant remove ES0182
+manual-assistant models --test
 ```
+
+`manual-assistant` keeps a library per user, under `%LOCALAPPDATA%\manual-assistant` on
+Windows (the usual user data folder on macOS and Linux). It **starts empty**. The old
+`data/index.sqlite` is the cache of the Streamlit page and the evals; it is not imported.
+`--data DIR` (before the command) or the `MANUAL_ASSISTANT_DATA` environment variable
+chooses another folder. The same file added twice changes nothing, and a different file
+added under an existing name replaces it. `python -m manual_assistant` works the same way.
 
 ### The documents
 
@@ -80,6 +95,17 @@ because the eval page numbers belong to the pinned one.
 
 ## Models and evals
 
+The command line has no default model: you choose them with `manual-assistant settings`
+(`--chat-model`, `--embed-model`, `--ollama-url`, `--context-tokens`; `none` unsets a model).
+`manual-assistant models` lists what Ollama has installed, and `--test` sends one small
+request to the chosen models and prints the time. The two models below are suggestions, picked
+up only when they are installed. Without a chat model, or with Ollama not running, `ask`
+shows the matching passages and their pages and says how to get an answer. Without an
+embedding model, search is by keyword and the result says so. A citation that does not hold
+is still never shown, whichever model you pick.
+
+The numbers below are a snapshot, measured on 2026-12-11 with the models named beside them.
+They describe those models and the code of that day, and nothing re-runs them for you.
 Models were chosen by evals, not reputation.
 [evals/questions.json](evals/questions.json) holds 43 questions written against
 the pinned documents: spec lookups, pin and peripheral questions, errata
@@ -92,6 +118,8 @@ Candidates had to fit the development laptop's 8 GB of VRAM (RTX 4070,
 Ollama 0.40).
 
 ### Choices, made on the tuning split only ([evals/comparison.md](evals/comparison.md))
+
+These were the defaults when the snapshot was taken. They are now suggestions.
 
 **Embedding model: `qwen3-embedding:0.6b`.** Recall@5 on the tuning questions:
 
@@ -116,6 +144,15 @@ tied for fastest. `qwen3:8b` told the user that 5 V on VDD and 40 mA through a
 pin were fine. Newer was not better here, so the default stayed. Thinking is
 turned off: with it on, models spent 5 to 20 s reasoning before a two-sentence
 answer.
+
+### What has changed since the snapshot
+
+- You pick the models. The app no longer recommends them, so the numbers say nothing about
+  a model that is not named here.
+- The command line keeps a per-user library that starts empty, and stores the PDFs and the
+  history of questions in it.
+- The prompt, chunking and ranking have not been re-measured since, and the evals are not
+  re-run when they change. Use `evals/run_evals.py` to compare models yourself.
 
 ### Results on the held-out split ([evals/results.md](evals/results.md))
 
@@ -171,7 +208,8 @@ ruff format .
 ```
 
 The tests use a fake model client and PDFs generated in the tests, so they need
-no network, no Ollama and no ST files. GitHub Actions runs them on every push
+no network, no Ollama and no ST files. Each test uses a temporary data folder and cannot
+reach a model server. GitHub Actions runs them on every push
 and fails on unformatted code or lint findings (rules in
 [pyproject.toml](pyproject.toml)). A second job downloads the pinned ST
 documents and fails if keyword-only recall@5 drops below its first measured

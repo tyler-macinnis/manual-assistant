@@ -216,6 +216,23 @@ class Cache:
         ).fetchall()
         return [_document(*row) for row in rows]
 
+    def remove(self, name: str) -> None:
+        """Forget a document: its chunks, and the vectors no remaining document uses."""
+        with self.db:
+            self.db.execute("DELETE FROM docs WHERE name = ?", (name,))
+            self.db.execute("DELETE FROM vectors WHERE sha NOT IN (SELECT sha FROM docs)")
+
+    def embedded(self, model: str) -> set[str]:
+        """The documents whose vectors for model vectors() would use without embedding."""
+        rows = self.db.execute(
+            # The same key and the same checks as vectors().
+            "SELECT v.sha FROM vectors v JOIN docs d ON d.sha = v.sha "
+            "WHERE v.model = ? AND v.version = ? AND d.version = ? AND v.dim > 0 "
+            "AND length(v.data) = json_array_length(d.chunks) * v.dim * 4",
+            (f"{model}|{prefixes(model)[1]}", CHUNKER_VERSION, CHUNKER_VERSION),
+        )
+        return {sha for (sha,) in rows}
+
     def vectors(
         self, doc: Document, model: str, client: LLMClient, progress: Progress | None = None
     ) -> list[array]:
