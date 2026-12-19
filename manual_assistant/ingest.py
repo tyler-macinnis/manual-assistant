@@ -7,6 +7,7 @@ import io
 import logging
 import os
 import re
+import signal
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import Future, ProcessPoolExecutor
@@ -244,6 +245,9 @@ _worker_pdf = None  # the PDF a table worker process opened, once
 def _open_tables(source: bytes | Path) -> None:
     """Start a table worker: it opens the PDF once for all the pages it is given."""
     global _worker_pdf
+    # Ctrl+C reaches every process in the console window. Only the parent acts on it, and it
+    # shuts this pool down; otherwise each worker prints its own traceback.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     import pdfplumber  # here, not at the top: it adds about 0.3 s to every command start
 
     _worker_pdf = pdfplumber.open(io.BytesIO(source) if isinstance(source, bytes) else source)

@@ -1,3 +1,4 @@
+import signal
 from concurrent.futures import Future
 
 import pytest
@@ -231,6 +232,14 @@ def test_pool_and_in_process_table_reading_agree(monkeypatch):
     # A pool that breaks is not the document's fault: its pages are read in this process.
     monkeypatch.setattr(ingest, "_open_tables", _no_worker)
     assert read_pdf(pdf, "twenty") == alone
+
+
+def test_a_table_worker_leaves_ctrl_c_to_its_parent(monkeypatch):
+    calls = []
+    monkeypatch.setattr("signal.signal", lambda *args: calls.append(args))
+    monkeypatch.setattr(ingest, "_worker_pdf", None)  # put back after: this is no worker
+    ingest._open_tables(twenty_pages())
+    assert calls == [(signal.SIGINT, signal.SIG_IGN)]
 
 
 def test_a_table_that_cannot_be_read_keeps_the_text_and_warns(monkeypatch):

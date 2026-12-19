@@ -23,7 +23,7 @@ from .. import __version__
 from ..client import LLMClient
 from ..library import ORPHAN_AGE, Library, LibraryError
 from . import ask_page, library_page, settings_page, viewer_page
-from .core import HERE, Guard, Indexer, check_csrf
+from .core import HERE, STOP_WAIT, Guard, Indexer, check_csrf
 
 PORT = 8765
 PORTS = 20  # tried in turn: 8765 to 8784
@@ -138,8 +138,16 @@ def serve(
         )
         if browser:
             webbrowser.open(url)
-        with sock:
+        # On Ctrl+C uvicorn shuts down, then raises it again: that is a normal stop here.
+        with sock, contextlib.suppress(KeyboardInterrupt):
             uvicorn.Server(_config(app, port)).run(sockets=[sock])
+        if app.state.indexer.busy:
+            print(
+                f"Stopping: waiting up to {STOP_WAIT:.0f} seconds for the document being "
+                "indexed. It continues the next time the app starts.",
+                flush=True,
+            )
     finally:
         close(app)
+    print("Manual assistant stopped.", flush=True)
     return 0

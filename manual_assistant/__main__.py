@@ -103,6 +103,14 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None, client: LLMClient | None = None) -> int:
+    try:
+        return _main(argv, client)
+    except KeyboardInterrupt:  # Ctrl+C; the finally blocks on the way here closed the library
+        say("\nStopped.", err=True)
+        return 130  # what a shell reports for Ctrl+C
+
+
+def _main(argv: list[str] | None, client: LLMClient | None) -> int:
     args = _parser().parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")  # a console that cannot print "·"
