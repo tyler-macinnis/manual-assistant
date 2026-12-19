@@ -2121,7 +2121,7 @@ test), and that local filtering proxies such as AdGuard can rewrite the CSP.
 
 ## Stage 6: install and upgrade
 
-Branch `stage-6-install`. Status: gates passed locally; draft pull request open, CI pending.
+Branch `stage-6-install`. Status: done. Draft pull request https://github.com/tyler-macinnis/manual-assistant/pull/15 (base `stage-5-viewer`); CI green (14 checks, Windows included).
 
 ### Plan
 
@@ -2493,7 +2493,99 @@ tests; README, SECURITY.md and the clean-machine walk-through in `docs/MANUAL-CH
 
 ## Stage 7: clean up
 
-Branch `stage-7-cleanup`. Status: not started.
+Branch `stage-7-cleanup`. Status: done; this file and PLAN.md are deleted in the branch's last commit.
+
+- `docs/ROADMAP.md` deleted; the Roadmap section and the "roadmap Phase 9" line removed from CLAUDE.md.
+- Dead code removed after an audit (each checked by grep): `Library.reindex`, `Cache.documents`,
+  `Cache.remove`, `DEFAULT_DB`, the export of `norm` in `viewer.js`. Streamlit leftovers: the
+  pandas and pyarrow excludes in the build spec (Streamlit was also removed from `.venv`).
+- The upgrade fixture renamed to `tests/format1_folder/`, with build wording removed; test
+  comments that named build stages reworded; the stale `.gitignore` comment fixed.
+- `docs/screenshot.png` retaken with headless Chromium: the app answering a question with its
+  citation.
+- The 26 agent worktrees and their branches removed; the seven stage branches kept.
+- A fresh reader who had seen none of the run reported 20 stale or unexplained items (model
+  pre-selection, which steps of the manual checks would fail, SECURITY.md details, comments);
+  all fixed except the release-pending "once v0.2.0 is published" wording, which is true until
+  the tag exists, and the `shortcut:` comments, which are the repo's convention.
+- A search for ROADMAP, PLAN.md, STATUS.md, Phase and Stage finds only "stage" as a product term
+  (the stages of answering and indexing).
+
+Gates: pytest 299 passed, 1 skipped; ruff check clean; ruff format --check 57 files;
+keyword-check 32/37 = 0.865 (floor 0.86).
+
+### Final report of the build
+
+The run built the application in seven stages, one draft pull request each. All seven are done; none was skipped and the run never stopped under the stop rules. Every gate passed, with CI green on each pull request.
+
+### Branches and pull requests (merge in this order, with merge commits)
+
+| # | Stage | Branch | Pull request | Base |
+| --- | --- | --- | --- | --- |
+| 1 | Library and settings | `stage-1-library` | #10 | `main` |
+| 2 | The app | `stage-2-app` | #11 | `stage-1-library` |
+| 3 | Long documents | `stage-3-long-documents` | #12 | `stage-2-app` |
+| 4 | Tables | `stage-4-tables` | #13 | `stage-3-long-documents` |
+| 5 | Check the source | `stage-5-viewer` | #14 | `stage-4-tables` |
+| 6 | Install and upgrade | `stage-6-install` | #15 | `stage-5-viewer` |
+| 7 | Clean up | `stage-7-cleanup` | this one | `stage-6-install` |
+
+Merge #10 into `main` first, then each next one. Merging #10 into `main` retargets #11 to `main` automatically, and so on.
+
+### Gate output, per stage
+
+| Stage | pytest | ruff check / format | keyword-check | CI |
+| --- | --- | --- | --- | --- |
+| 1 | 89 passed | clean / 30 files | 31/37 = 0.838 (floor 0.83) | green, 13 checks |
+| 2 | 200 passed | clean / 42 files | 31/37 | green, 10 checks |
+| 3 | 245 passed | clean / 45 files | 31/37 | green, 10 checks |
+| 4 | 261 passed | clean / 45 files | **32/37 = 0.865**; floor raised to 0.86 | green, 10 checks |
+| 5 | 276 passed (browser test required) | clean / 48 files | 32/37 | green, 10 checks |
+| 6 | 301 passed, 1 skipped (POSIX-only) | clean / 58 files | 32/37 | green, 14 checks (Windows leg and the zip job) |
+| 7 | 299 passed, 1 skipped | clean / 57 files | 32/37 | (this PR) |
+
+No test calls a model server: `tests/conftest.py` blocks it. Stage 3's benchmark: ready to answer in 0.38 s in process and 0.75 s from a cold start (target 3 s); search median 17 ms (target 200 ms). Stage 4's reading speed on DS8626: 14.6 ms per page with tables against 8.4 ms before (1.7x, inside the 3x bound). Stage 6's `scripts/package.py`: a 57 MB zip, with the frozen self-test passing.
+
+The extra end-to-end check with a real model passed in every stage, with `qwen2.5:7b` and `qwen3-embedding:0.6b` on temporary data folders. The last one ran from the unzipped Windows bundle.
+
+### What the run found and fixed beyond the specs
+
+- **Ollama address.** `localhost` made every Ollama request about a second slower on Windows (IPv6 tried first), so the default is now `http://127.0.0.1:11434`.
+- **Security fixes from the reviews:**
+  - Ollama requests bypass system proxies and refuse redirects.
+  - The viewer runs in a sandbox, and the PDF.js worker can fetch nothing.
+  - A regex that a hostile Ollama error could make quadratic is now bounded.
+- **Ollama changed during the run.** It was upgraded from 0.40.23 to 0.40.24, and models were removed outside the run: `nomic-embed-text`, `embeddinggemma`, `gemma4:e4b`, `qwen3:8b` and `qwen3.5:9b`. Afterwards, batched embedding failed with HTTP 400 until the embedding model was unloaded; nothing was reinstalled. The app handled it as designed: keyword search, a message, and Try again.
+
+### Defaults taken without asking
+
+- Your answers: the data folder under `%LOCALAPPDATA%\manual-assistant`, port 8765 or the next free one, a 500 MB upload limit, history kept until cleared, the command line sharing history, and CI Python versions as proposed.
+- The same file under a second name is refused, naming the existing document.
+- A suggested model (`qwen2.5:7b`, `qwen3-embedding:0.6b`) is pre-selected when it is installed and nothing is chosen. Saving Settings while Ollama is down keeps that suggestion.
+- Model capabilities come from Ollama's `/api/show`, per model. A model with unknown capabilities is offered in both pickers.
+- The command line's `add` reads and embeds. `ask` and `search` never index, and `manual-assistant add` with no files finishes any pending indexing. (Stage 1 had them index first; Stage 3 changed that.)
+- A refused new file stays listed as `failed` until removed. History has no size limit.
+- The web app uses three `Library` objects on one folder: page requests, the indexer, and asking.
+- htmx 2.0.11 with polling (no server-sent events). There is no `--port` option, and the PDF route takes the name as a query parameter.
+- The 500 MB limit applies per upload request.
+- A replaced document is hidden from search until its new revision is embedded.
+- Embedding search is an elementwise multiply and row sum, not `@`, so exact ties keep their order.
+- A changed page limit re-reads the documents it affects.
+- Table reading is on by default with up to 4 worker processes, so the fallback was not needed.
+- The source viewer shows the one cited page; "Open in the browser's viewer" shows the whole document.
+- The Windows zip is a PyInstaller one-folder build with a console window, unsigned, with no installer. Double-clicking runs `serve`.
+- The Firefox citation check was dropped at your request, relayed from a side chat.
+
+### Needs Tyler
+
+1. **Clean-machine walk-through** of the Windows zip, on a second Windows account. Use the `windows-zip` artifact of a CI run. Steps are in `docs/MANUAL-CHECKS.md`.
+2. **Drag a PDF** onto the Library drop zone by hand. The test browser could only set the file input.
+3. **Open a citation in Edge** and check the highlight by eye.
+4. **Add RM0090 through the app**, as you planned. Progress past page 300, asking while it embeds, and resuming after a restart are all covered in `docs/MANUAL-CHECKS.md`.
+5. **AdGuard** rewrites the app's Content-Security-Policy in Edge and Chrome and injects a script into every page. Exclude `127.0.0.1` from its filtering if you want the policy as the app sends it.
+6. **Add a tag ruleset for `v*`** on GitHub, so only you can push release tags. The release workflow publishes on any `v*` tag.
+7. **To release 0.2.0**, after the stack is merged, push the tag `v0.2.0`. `release.yml` builds and publishes the zip, the wheel and `SHA256SUMS.txt`. The README's "once v0.2.0 is published" wording can then go, and the CHANGELOG heading can get its date.
+
 
 ## Needs Tyler
 
