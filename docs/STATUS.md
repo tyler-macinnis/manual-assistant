@@ -2121,7 +2121,7 @@ test), and that local filtering proxies such as AdGuard can rewrite the CSP.
 
 ## Stage 6: install and upgrade
 
-Branch `stage-6-install`. Status: in progress.
+Branch `stage-6-install`. Status: gates passed locally; draft pull request open, CI pending.
 
 ### Plan
 
@@ -2414,12 +2414,90 @@ A fresh reviewer checked the plan. These override it:
 17. The self-test keeps its own small stand-in client (about 15 lines), because `tests/` is not shipped in the zip.
 18. Units: U1 first; then U2, U3 and U4 in parallel; then U5 (docs).
 
+### Build
+
+Five units: U1 (version, `selftest`, `pdfgen` moved into the package), then U2 (backups,
+read-only startup, the Stage 1 fixture), U3 (messages in the app) and U4 (packaging, CI,
+release workflow) in parallel, then U5 (docs). Changed test assertions, each because of a
+planned wording change: `test_cli_serve_prints_and_opens_its_address` (serve's line now has the
+version and the data folder; it checks more than before); the newer-folder wording in
+`test_cli.py` and `test_library.py`; the 404 wording in `test_client.py`; the page-limit error
+on the Settings page now shows the app wording. `tests/stage1_folder/` was written by the
+`stage-1-library` code (8f312ec) in a temporary worktree, with the exact script in its README.
+
+### Review
+
+Three fresh reviewers (spec, bugs, security), each finding challenged by a refuter. Fixed
+(confirmed): a data folder that refuses new files while `library.sqlite` stays writable passed
+the open and crashed at the first write with a raw traceback (two reviewers; the library now
+probes the folder when it opens; reproduced and fixed on Windows with a deny-write ACL); the
+new app-wording filter had a lazy regex that is quadratic on untrusted text, so a hostile
+Ollama error stored in history could stall every History view (the old pattern took about
+150 s on 1 MB; the capture is bounded and Ollama's error text is capped at 500 characters);
+`test_version` repeated the version number instead of reading `__version__`. Each fix has a
+test that fails without it. Refuted: a cut mid-reply from Ollama escaping as
+`IncompleteRead` (non-streamed replies cannot be cut that way); a wrong `--data` path getting
+the read-only advice (the advice is still the right fix).
+
+### Real run
+
+All with temporary folders; `%LOCALAPPDATA%\manual-assistant` did not exist before and does
+not exist after.
+
+- `python scripts/package.py` on Python 3.15 and PyInstaller 6.22.3: the frozen self-test
+  passed and `manual-assistant-0.2.0-windows.zip` (57 MB, 109 MB unpacked), the wheel and
+  `SHA256SUMS.txt` were written, in 50 s.
+- Unzipped: `manual-assistant.exe --version` gives `manual-assistant 0.2.0`; `selftest` with
+  `PATH` cut to `%SystemRoot%\System32;%SystemRoot%`: "Self-test passed: manual-assistant
+  0.2.0, 2 s".
+- Started with no arguments (the double-click path), `MANUAL_ASSISTANT_DATA` set to a temp
+  folder and Python's `BROWSER` pointed at `echo` so no real browser opened: it printed
+  "Manual assistant 0.2.0: http://127.0.0.1:8765. Data folder: ... Keep this window open..."
+  and called the browser with that address. In the browser pane: ES0182 uploaded and ready
+  (hybrid); "Why does my I2C bus stay busy after a reset?" answered by `qwen2.5:7b` in 8.8 s
+  citing `ES0182 p. 23` (extra end-to-end check: pass); the source viewer: "The passage is
+  highlighted on page 23."
+- Replaced: unzipped into a second folder, deleted the first, ran the new copy on the same
+  data folder: ES0182 ready with vectors, search works, the history row is there.
+- A copy of `tests/stage1_folder` opened by the frozen build: `backups\library-...-v1.sqlite`
+  written, the document re-read and ready, search finds "HSI".
+- A read-only `library.sqlite`, started like a double-click: "The data folder ... cannot be
+  written, so the library cannot open. Make it writable, or use another folder: set
+  MANUAL_ASSISTANT_DATA ...", then "Press Enter to close this window.", exit 1, no traceback.
+- Developer route: `pipx install .` (pipx in `.venv`, its homes under `%TEMP%`) in 36 s; the
+  installed `manual-assistant --version` gives 0.2.0 and `selftest` passes.
+
+### Gates
+
+```
+> pytest
+301 passed, 1 skipped, 1 warning
+> ruff check .
+All checks passed!
+> ruff format --check .
+58 files already formatted
+> python evals/run_evals.py keyword-check
+keyword recall@5: 32/37 = 0.865 (floor 0.86)
+missed: s01 s04 r01 r02 b03
+> python scripts/package.py
+Self-test passed: manual-assistant 0.2.0, 12 s
+Built manual-assistant-0.2.0-windows.zip (57 MB) and manual_assistant-0.2.0-py3-none-any.whl in 50 s.
+```
+
+The skip is the POSIX read-only-folder test, which runs on CI's Ubuntu legs. Every Build and
+Done-when item is demonstrated above or by a test: both install routes; Ollama and models not
+bundled (README, first-run panel); one version source, CHANGELOG and the release workflow
+(written, not triggered); the packaged self-test, run by CI on Windows, plus a Windows test
+leg; backup before migration and the Stage 1 folder test; the three clear messages with
+tests; README, SECURITY.md and the clean-machine walk-through in `docs/MANUAL-CHECKS.md`.
+
 ## Stage 7: clean up
 
 Branch `stage-7-cleanup`. Status: not started.
 
 ## Needs Tyler
 
+- Walk through the Windows zip on a clean machine or a second Windows account (SmartScreen, first run, models, add, ask, close, reopen, replace). Steps in `docs/MANUAL-CHECKS.md`.
 - Add a tag ruleset for `v*` on GitHub so only you can push release tags (the release workflow publishes on any `v*` tag).
 - AdGuard on this machine rewrites the app's Content-Security-Policy in Edge and Chrome and injects a script into every page. Exclude `127.0.0.1` from its filtering if you want the policy as the app sends it.
 - Add RM0090 through the app (Tyler said he would). Steps in `docs/MANUAL-CHECKS.md`.
