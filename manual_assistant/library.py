@@ -496,17 +496,6 @@ class Library:
         _remove_file(self._pdf(row[0]))
         return True
 
-    def reindex(self, name: str) -> None:
-        """Queue a document to be read again from its stored PDF; then call process()."""
-        row = self.db.execute("SELECT sha FROM documents WHERE name = ?", (name,)).fetchone()
-        if not row:
-            raise LibraryError(f"No document is named {name}. See the names: manual-assistant list")
-        if not self._intact(row[0]):
-            raise LibraryError(f"The stored copy of {name} is missing or changed. {ADD_AGAIN}")
-        with self.db:
-            self._drop(row[0])
-            self.db.execute("UPDATE documents SET status = 'queued' WHERE name = ?", (name,))
-
     # Questions
 
     def search(self, query: str, k: int = TOP_K) -> SearchResult:

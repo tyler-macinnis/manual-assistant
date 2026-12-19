@@ -1,4 +1,4 @@
-# ST's PDFs, uploads and the index cache: never committed
+# ST's PDFs (scripts/fetch_docs.py) and the evals' index cache: never committed
 data/
 
 # Secrets

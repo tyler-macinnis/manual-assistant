@@ -13,7 +13,7 @@ from manual_assistant import library
 from manual_assistant.answer import NOT_FOUND, excerpt
 from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, OllamaClient
 from manual_assistant.index import Cache
-from manual_assistant.ingest import Chunk, read_pdf
+from manual_assistant.ingest import Chunk
 from manual_assistant.library import (
     Library,
     LibraryError,
@@ -276,27 +276,6 @@ def test_interrupted_read_is_finished(tmp_path):
     assert [d.status for d in lib.documents()] == ["ready"]
 
 
-def test_reindex_rebuilds_from_stored_pdf(tmp_path, monkeypatch):
-    lib = open_library(tmp_path)
-    doc = lib.add(VOLTS, "widget.pdf")
-    lib.process()
-    reads = []
-    monkeypatch.setattr(library, "read_pdf", lambda *a: reads.append(a[1]) or read_pdf(*a))
-    lib.reindex("widget")
-    assert [d.status for d in lib.documents()] == ["queued"]
-    assert count(lib, "chunk_vectors") == 0
-    lib.process()
-    assert reads == ["widget"] and [d.status for d in lib.documents()] == ["ready"]
-    assert lib.search("volts").chunks
-
-    with pytest.raises(LibraryError, match="manual-assistant list"):
-        lib.reindex("nothing")
-    (tmp_path / "pdfs" / f"{doc.sha256}.pdf").unlink()
-    with pytest.raises(LibraryError, match="manual-assistant add"):
-        lib.reindex("widget")
-    assert [d.status for d in lib.documents()] == ["ready"]
-
-
 @pytest.mark.parametrize(
     ("platform", "expected"),
     [
@@ -514,9 +493,9 @@ def test_adding_again_restores_a_lost_stored_copy(tmp_path):
     lib.process()
     (tmp_path / "pdfs" / f"{doc.sha256}.pdf").unlink()
     with pytest.raises(LibraryError, match="Add the file again"):
-        lib.reindex("widget")
+        lib.pdf_path("widget")
     assert lib.add(VOLTS, "widget.pdf").status == "ready"
-    lib.reindex("widget")  # the stored copy is back
+    assert lib.pdf_path("widget").read_bytes() == VOLTS  # the stored copy is back
     assert pdfs(tmp_path) == [f"{doc.sha256}.pdf"]
 
 
@@ -595,7 +574,7 @@ def test_pdf_path(tmp_path):
         lib.pdf_path("widget")
 
 
-# Stage 3: long documents, background indexing that resumes, and the in-memory index.
+# Long documents, background indexing that resumes, and the in-memory index.
 
 
 def test_page_limit_setting(tmp_path):
@@ -634,7 +613,7 @@ def test_reads_1800_pages_and_a_new_page_limit_applies_to_stored_documents(tmp_p
     assert (doc.status, doc.pages, doc.warnings) == ("ready", 1800, [])
 
 
-def test_a_stage_2_folder_is_migrated(tmp_path):
+def test_a_format_1_folder_with_whole_document_vectors_is_migrated(tmp_path):
     db = sqlite3.connect(tmp_path / "library.sqlite")
     migrate(db, library.MIGRATIONS[:1])
     db.executemany(

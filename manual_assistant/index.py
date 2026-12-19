@@ -18,7 +18,6 @@ import numpy as np
 from .client import LLMClient
 from .ingest import CHUNKER_VERSION, Chunk, Document, Progress, read_pdf
 
-DEFAULT_DB = Path("data") / "index.sqlite"
 TOP_K = 5
 RANK_DEPTH = 50  # how far down each ranking the fusion looks
 SURE_HITS = 2  # each search's top hits always reach the answer step
@@ -176,7 +175,7 @@ def _fuse(rankings: list[list[int]]) -> list[int]:
 class Cache:
     """Chunks per PDF (by SHA-256) and vectors per PDF and embedding model."""
 
-    def __init__(self, path: str | Path = DEFAULT_DB) -> None:
+    def __init__(self, path: str | Path) -> None:
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         # The web app uses each Library from several threads, one at a time behind a lock.
@@ -219,20 +218,6 @@ class Cache:
             )
             self.db.execute("DELETE FROM vectors WHERE sha NOT IN (SELECT sha FROM docs)")
         return doc
-
-    def documents(self) -> list[Document]:
-        """Every document indexed so far."""
-        rows = self.db.execute(
-            "SELECT name, sha, pages, warnings, chunks FROM docs WHERE version = ? ORDER BY name",
-            (CHUNKER_VERSION,),
-        ).fetchall()
-        return [_document(*row) for row in rows]
-
-    def remove(self, name: str) -> None:
-        """Forget a document: its chunks, and the vectors no remaining document uses."""
-        with self.db:
-            self.db.execute("DELETE FROM docs WHERE name = ?", (name,))
-            self.db.execute("DELETE FROM vectors WHERE sha NOT IN (SELECT sha FROM docs)")
 
     def vectors(
         self, doc: Document, model: str, client: LLMClient, progress: Progress | None = None

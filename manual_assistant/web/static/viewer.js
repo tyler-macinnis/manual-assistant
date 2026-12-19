@@ -5,7 +5,7 @@ import { getDocument, GlobalWorkerOptions, TextLayer } from "/static/pdf.min.mjs
 GlobalWorkerOptions.workerSrc = "/static/pdf.worker.min.mjs";
 
 // ingest's _norm plus NFKC, so a ligature in the PDF matches the letters in the excerpt.
-export function norm(text) {
+function norm(text) {
   return text.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
