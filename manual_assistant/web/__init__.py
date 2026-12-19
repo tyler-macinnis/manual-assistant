@@ -165,7 +165,7 @@ def serve(
         server = uvicorn.Server(_config(app, port))
         # An update ends the server as Ctrl+C does, so the installer can replace the exe.
         app.state.updates.stop = lambda: setattr(server, "should_exit", True)
-        if app.state.lib._update_check():  # not settings(): that may wait for Ollama
+        if app.state.lib._update_check():  # not settings(): that may wait for llama.cpp
             app.state.updates.check_in_background()
         # On Ctrl+C uvicorn shuts down, then raises it again: that is a normal stop here.
         with sock, _window_title("Manual assistant"), contextlib.suppress(KeyboardInterrupt):

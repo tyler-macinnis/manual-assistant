@@ -1,6 +1,6 @@
 """The update check against GitHub Releases, and installing the update it finds.
 
-The only code that contacts anything but the Ollama address: one GET for the latest release
+The only code that contacts anything but the llama.cpp address: one GET for the latest release
 when the app starts (Settings turns that off) or when asked on the Settings page, and the
 installer's download when the user presses Update. Nothing about the library is sent."""
 
@@ -54,7 +54,7 @@ class _HttpsOnly(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-# The system's proxy settings apply here, unlike for Ollama: no document text goes this way.
+# The system's proxy settings apply here, unlike for llama.cpp: no document text goes this way.
 _open = urllib.request.build_opener(_HttpsOnly).open
 
 

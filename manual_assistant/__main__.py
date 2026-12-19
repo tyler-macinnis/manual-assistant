@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import __version__
 from .answer import excerpt
-from .client import LLMClient
+from .client import CONTEXT_TOKENS, LLMClient
 from .index import TOP_K
 from .ingest import Chunk
 from .library import INDEXING, Library, LibraryError
@@ -84,13 +84,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     ask = commands.add_parser("ask", help="answer a question from the documents, with citations")
     ask.add_argument("question")
-    models = commands.add_parser("models", help="the models Ollama has installed")
+    models = commands.add_parser("models", help="the models llama.cpp offers")
     models.add_argument("--test", action="store_true", help="send each chosen model a request")
     settings = commands.add_parser("settings", help="show or change the settings")
     settings.add_argument("--chat-model", metavar="M", help='"none" unsets it')
     settings.add_argument("--embed-model", metavar="M", help='"none" unsets it')
-    settings.add_argument("--ollama-url", metavar="URL")
-    settings.add_argument("--context-tokens", type=int, metavar="N")
+    settings.add_argument("--server-url", metavar="URL", help="where llama-server answers")
     settings.add_argument("--max-pages", type=int, metavar="N", help="pages read per PDF; 0 = all")
     settings.add_argument(
         "--update-check",
@@ -209,8 +208,7 @@ def _settings(lib: Library, args: argparse.Namespace) -> int:
     changes = {
         "chat_model": args.chat_model,
         "embed_model": args.embed_model,
-        "ollama_url": args.ollama_url,
-        "context_tokens": args.context_tokens,
+        "server_url": args.server_url,
         "max_pages": args.max_pages,
         "update_check": args.update_check and args.update_check == "on",
     }
@@ -222,8 +220,9 @@ def _settings(lib: Library, args: argparse.Namespace) -> int:
     say(f"Data folder: {lib.data}")
     say(f"Chat model: {s.chat_model or '(none)'}")
     say(f"Embedding model: {s.embed_model or '(none)'}")
-    say(f"Ollama: {s.ollama_url}")
-    say(f"Context: {s.context_tokens} tokens")
+    say(f"llama.cpp: {s.server_url}")
+    # A request cannot set it, so there is no setting: say where it is set.
+    say(f"Context: set when llama-server starts (-c {CONTEXT_TOKENS} or more)")
     say(f"Page limit: {f'{s.max_pages} pages' if s.max_pages else 'none'}")
     say(f"Update check: {'on' if s.update_check else 'off'}")
     return 0
@@ -260,8 +259,8 @@ def _models(lib: Library, test: bool) -> int:
     found, chosen = lib.models(), lib.settings()
     if found.error:
         say(
-            f"{found.error}. Start Ollama, or set its address: manual-assistant settings "
-            "--ollama-url URL",
+            f"{found.error}. Start llama-server, or set its address: manual-assistant "
+            "settings --server-url URL",
             err=True,
         )
         return 1
@@ -273,7 +272,7 @@ def _models(lib: Library, test: bool) -> int:
         for name in names:
             say(f"  {name}{'  (chosen)' if name == current else ''}")
         if not names:
-            say("  none installed (ollama pull NAME)")
+            say("  none (start llama-server with its models: see the README)")
     say("Choose with: manual-assistant settings --chat-model M --embed-model M")
     if not test:
         return 0

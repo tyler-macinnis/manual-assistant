@@ -31,13 +31,12 @@ import numpy as np
 from . import answer as answering
 from . import index
 from .client import (
-    CONTEXT_TOKENS,
     DEFAULT_CHAT_MODEL,
     DEFAULT_EMBED_MODEL,
-    OLLAMA_URL,
+    SERVER_URL,
     AIError,
+    LlamaCppClient,
     LLMClient,
-    OllamaClient,
 )
 from .index import EMBED_BATCH, TOP_K, Cache, Index, _unit, prefixes
 from .ingest import Chunk, Document, NoTextLayer, doc_name, read_pdf
@@ -49,7 +48,7 @@ ORPHAN_AGE = 3600.0  # seconds: older than any add() still reading its file
 MAX_PAGE_LIMIT = 1_000_000  # no PDF is longer; a huge limit overflowed SQLite's integers
 GENERATION = "vector_generation"  # settings key: counts deletions of chunk_vectors
 PASSAGES = "These are the matching passages."
-CHECK_OLLAMA = "Check Ollama, then ask again (manual-assistant models --test)."
+CHECK_SERVER = "Check llama.cpp, then ask again (manual-assistant models --test)."
 BACKUPS = 3  # copies of library.sqlite kept from before the latest migrations
 INDEXING = (
     "Your documents are still being indexed. Ask again when the Library page shows them "
@@ -221,8 +220,7 @@ class Answer:
 class Settings:
     chat_model: str  # "" = none
     embed_model: str  # "" = none
-    ollama_url: str
-    context_tokens: int
+    server_url: str
     max_pages: int = 0  # pages read per document; 0 = every page
     update_check: bool = True  # ask GitHub for a newer version when the app starts
 
@@ -231,7 +229,7 @@ class Settings:
 class Models:
     chat: list[str]
     embed: list[str]
-    error: str  # "" or why Ollama could not be asked (the lists are then empty)
+    error: str  # "" or why llama.cpp could not be asked (the lists are then empty)
 
 
 @dataclass
@@ -454,7 +452,7 @@ class Library:
             self._finish()
             return (
                 f"Vectors for {model} could not be built ({exc}), so search is by keyword "
-                "until they are. Check Ollama (manual-assistant models --test), then run "
+                "until they are. Check llama.cpp (manual-assistant models --test), then run "
                 "the command again."
             )
         return ""
@@ -556,7 +554,7 @@ class Library:
                 result.retried = asked.retried
         if reason:
             result.retrieved = found.search(question, mode=mode)
-            result.message = f"{reason} {CHECK_OLLAMA}"
+            result.message = f"{reason} {CHECK_SERVER}"
         result.seconds = time.perf_counter() - started
         result.asked_at = _now()
         with self.db:
@@ -613,7 +611,7 @@ class Library:
         return Settings(
             chosen["chat_model"] or "",
             chosen["embed_model"] or "",
-            *self._server(),
+            self._address(),
             self._max_pages(),
             self._update_check(),
         )
@@ -623,8 +621,7 @@ class Library:
         *,
         chat_model: str | None = None,
         embed_model: str | None = None,
-        ollama_url: str | None = None,
-        context_tokens: int | None = None,
+        server_url: str | None = None,
         max_pages: int | None = None,
         update_check: bool | None = None,
     ) -> Settings:
@@ -635,17 +632,10 @@ class Library:
         documents when they are read again: call process() for both.
         """
         # urllib would also open file: and ftp: addresses.
-        if ollama_url is not None and not ollama_url.startswith(("http://", "https://")):
+        if server_url is not None and not server_url.startswith(("http://", "https://")):
             raise LibraryError(
-                "The Ollama address must start with http:// or https://, for example: "
-                f"manual-assistant settings --ollama-url {OLLAMA_URL}"
-            )
-        if context_tokens is not None and (
-            not isinstance(context_tokens, int) or context_tokens < 1
-        ):
-            raise LibraryError(
-                "The context size is a whole number of tokens, at least 1, for example: "
-                f"manual-assistant settings --context-tokens {CONTEXT_TOKENS}"
+                "The server address must start with http:// or https://, for example: "
+                f"manual-assistant settings --server-url {SERVER_URL}"
             )
         if max_pages is not None and (
             not isinstance(max_pages, int)
@@ -659,8 +649,7 @@ class Library:
         changes = {
             "chat_model": chat_model,
             "embed_model": embed_model,
-            "ollama_url": ollama_url,
-            "context_tokens": context_tokens,
+            "server_url": server_url,
             "max_pages": max_pages,
             "update_check": None if update_check is None else "on" if update_check else "off",
         }
@@ -673,7 +662,7 @@ class Library:
         return self.settings()
 
     def models(self) -> Models:
-        """The installed models each picker offers, by what Ollama reports they can do."""
+        """The models each picker offers, by what the server reports they can do."""
         client = self._client()
         try:
             names = client.list_models()
@@ -851,7 +840,7 @@ class Library:
             vectors = client.embed(model, texts)
             if len(vectors) != len(texts) or len({len(v) for v in vectors}) != 1 or not vectors[0]:
                 raise AIError(
-                    f"Ollama returned {len(vectors)} vectors for {len(texts)} texts, "
+                    f"llama.cpp returned {len(vectors)} vectors for {len(texts)} texts, "
                     "or vectors of different sizes"
                 )
             flat = array("f")
@@ -962,14 +951,14 @@ class Library:
     def _update_check(self) -> bool:
         return self._get("update_check") != "off"
 
-    def _server(self) -> tuple[str, int]:
-        return self._get("ollama_url") or OLLAMA_URL, int(
-            self._get("context_tokens") or CONTEXT_TOKENS
-        )
+    def _address(self) -> str:
+        # The "ollama_url" and "context_tokens" an older version stored stay unread: Ollama's
+        # address is not llama.cpp's, and llama.cpp takes no context size from a request.
+        return self._get("server_url") or SERVER_URL
 
     def _client(self) -> LLMClient:
-        # Built per call, so a changed address or context size applies at once.
-        return self.client or OllamaClient(*self._server())
+        # Built per call, so a changed address applies at once.
+        return self.client or LlamaCppClient(self._address())
 
 
 class _Staged:
@@ -995,7 +984,7 @@ def _key(model: str) -> str:
 
 def _resized(model: str) -> str:
     return (
-        f"The vectors for {model} differ in size (was the model pulled again?), so search is by "
+        f"The vectors for {model} differ in size (was the model replaced?), so search is by "
         "keyword only. Choose another embedding model (manual-assistant settings --embed-model "
         "NAME), or remove the documents and add them again."
     )

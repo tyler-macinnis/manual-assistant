@@ -5,8 +5,8 @@
 Ask questions of your technical PDFs (datasheets, errata sheets, manuals). The app answers
 **only from those documents**, cites the document and page, and says "I couldn't find that in
 these documents" when they don't cover the question. It runs on your computer, in your
-browser, with models from [Ollama](https://ollama.com); your documents never leave the machine
-unless you point it at an Ollama on another one.
+browser, with models served by [llama.cpp](https://github.com/ggml-org/llama.cpp); your
+documents never leave the machine unless you point it at a llama.cpp server on another one.
 
 ![The app answering a question from the errata sheet, with its citation](docs/screenshot.png)
 
@@ -37,16 +37,54 @@ This installs the current `main` branch. `uv tool install` works the same way.
 
 ## Set up the models
 
-Install [Ollama](https://ollama.com/download), then pull a chat model and an embedding model:
+The app gets a chat model and an embedding model from one llama.cpp server, `llama-server`.
 
-```powershell
-ollama pull qwen2.5:7b
-ollama pull qwen3-embedding:0.6b
-```
+1. Install llama.cpp: `winget install llama.cpp` on Windows, `brew install llama.cpp` on macOS
+   or Linux
+   ([other ways](https://github.com/ggml-org/llama.cpp/blob/master/docs/install.md)).
+2. Download the two models into one folder, for example `C:\models`:
+   [Qwen2.5-7B-Instruct-Q4_K_M.gguf](https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf)
+   (4.7 GB, the chat model) and
+   [Qwen3-Embedding-0.6B-Q8_0.gguf](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf)
+   (0.6 GB).
+3. Save this beside them as `models.ini`, with your folder in the two paths:
 
-The app picks these two when they are installed. To use other models, choose them on the
-**Settings** page; **Test** checks each one. Until a chat model is set up, a question returns
-the matching passages instead of an answer.
+   ```ini
+   version = 1
+
+   [qwen2.5-7b]
+   model = C:\models\Qwen2.5-7B-Instruct-Q4_K_M.gguf
+   ctx-size = 8192
+
+   [qwen3-embedding-0.6b]
+   model = C:\models\Qwen3-Embedding-0.6B-Q8_0.gguf
+   embeddings = true
+   ctx-size = 4096
+   ```
+
+4. Start the server, and leave it running while you use the app:
+
+   ```powershell
+   llama-server --port 8080 --models-preset C:\models\models.ini
+   ```
+
+The app looks for llama.cpp at `http://127.0.0.1:8080` and picks these two models by the
+names in the square brackets. Any other GGUF models work: give each a section, choose them on
+the **Settings** page, and **Test** checks each one. Until a chat model is set up, a question
+returns the matching passages instead of an answer.
+
+Three things are set in `models.ini`, because the app cannot set them:
+
+- **The name.** A model's name is its section's name, and it cannot contain a colon.
+- **The context size.** The chat model needs `ctx-size = 8192` or more. A passage longer than
+  the embedding model's `ctx-size` is refused, and search is then by keyword only, with a note
+  that says so. The longest passages of a 206-page datasheet were about 1,100 tokens.
+- **Thinking.** A model that thinks before it answers takes longer to say the same thing.
+  `reasoning-budget = 0` in its section turns that off.
+
+**Coming from Ollama?** Version 0.5.0 no longer talks to Ollama. Set up llama.cpp as above,
+then choose the two models on **Settings**: they have new names. Your documents stay, and are
+embedded again, once, under the new embedding model's name.
 
 ## Use it
 

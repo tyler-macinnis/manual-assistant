@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.0 - 2026-12-19
+
+- The app gets its models from [llama.cpp](https://github.com/ggml-org/llama.cpp)'s
+  `llama-server`, at `http://127.0.0.1:8080`, and **no longer talks to Ollama**. The README's
+  "Set up the models" has the steps: one server, a chat model and an embedding model.
+- After updating, a library that used Ollama opens with a notice: llama.cpp is not answering,
+  or the chosen models are not offered. Set up llama.cpp, then choose the two models on
+  **Settings**, where they have new names. Documents and history stay. Documents are embedded again, once, under the new
+  embedding model's name; until then search is by keyword.
+- The **Context size** setting and `--context-tokens` are gone: llama.cpp takes its context
+  size when it starts (`ctx-size` in `models.ini`, 8192 or more for the chat model). The app
+  can no longer turn a model's thinking off either; `reasoning-budget = 0` there does it.
+- The Ollama address is not carried over. The address setting is now the llama.cpp address,
+  and `--ollama-url` is `--server-url`.
+- The app pre-selects models named `qwen2.5-7b` and `qwen3-embedding-0.6b`, the names the
+  README gives them: a llama.cpp model name cannot contain a colon.
+- Each picker on **Settings** offers only the models that fit it, read from how llama.cpp
+  starts each one: a model started with `embeddings = true` is an embedding model.
+
 ## 0.4.0 - 2026-12-18
 
 - Windows: an installer, `manual-assistant-Setup-0.4.0.exe`. It installs the app for your

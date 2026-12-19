@@ -1,10 +1,10 @@
-"""The Settings page: model pickers with Test, the Ollama address, the context size and
-the data folder. Model names are never the defaults, so nothing passes by suggestion."""
+"""The Settings page: model pickers with Test, the llama.cpp address and the data
+folder. Model names are never the defaults, so nothing passes by suggestion."""
 
 import re
 from html.parser import HTMLParser
 
-from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, OLLAMA_URL
+from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, SERVER_URL
 from manual_assistant.pdfgen import make_pdf
 
 from .fakes import FakeClient
@@ -15,8 +15,7 @@ MODELS = {"alpha-chat": ["completion"], "beta-embed": ["embedding"], "gamma-any"
 FORM = {
     "chat_model": "alpha-chat",
     "embed_model": "beta-embed",
-    "ollama_url": OLLAMA_URL,
-    "context_tokens": "4096",
+    "server_url": SERVER_URL,
     "max_pages": "0",
 }
 
@@ -66,34 +65,38 @@ def test_pickers_follow_reported_capability(tmp_path):
         assert options(html, "embed_model") == ["", "beta-embed", "gamma-any"]
         assert selected(html, "chat_model") == ("", "(none)")
         assert '<label for="chat_model">' in html and '<label for="embed_model">' in html
-        assert 'type="url"' in html and 'type="number"' in html and 'min="1"' in html
+        assert 'type="url"' in html and 'type="number"' in html and 'min="0"' in html
+        # A request cannot set llama.cpp's context size, so there is no field: a hint instead.
+        assert "context_tokens" not in html and "<code>-c 8192</code>" in html
 
 
 def test_save_round_trips_and_none_unsets(tmp_path):
     with make_app(tmp_path, FakeClient(models=MODELS)) as app:
         c = browser(app)
-        r = c.post("/settings", data=FORM | {"context_tokens": "2048"}, follow_redirects=False)
+        r = c.post(
+            "/settings", data=FORM | {"server_url": "http://box:8080"}, follow_redirects=False
+        )
         assert r.status_code == 303
         settings = app.state.lib.settings()
         assert (settings.chat_model, settings.embed_model) == ("alpha-chat", "beta-embed")
-        assert settings.context_tokens == 2048
+        assert settings.server_url == "http://box:8080"
         html = c.get(r.headers["location"]).text
         assert "Saved." in html
         assert selected(html, "chat_model") == ("alpha-chat", "alpha-chat")
-        assert 'value="2048"' in html
+        assert 'value="http://box:8080"' in html
 
         c.post("/settings", data=FORM | {"chat_model": ""})
         assert app.state.lib.settings().chat_model == ""
         assert selected(c.get("/settings").text, "chat_model") == ("", "(none)")
 
 
-def test_a_removed_model_shows_not_installed(tmp_path):
+def test_a_removed_model_shows_not_offered(tmp_path):
     client = FakeClient(models=dict(MODELS))
     with make_app(tmp_path, client) as app:
         app.state.lib.set_settings(chat_model="alpha-chat")
         del client.models["alpha-chat"]
         html = browser(app).get("/settings").text
-        assert selected(html, "chat_model") == ("alpha-chat", "alpha-chat (not installed)")
+        assert selected(html, "chat_model") == ("alpha-chat", "alpha-chat (not offered)")
 
 
 def test_a_new_embedding_model_embeds_every_document(tmp_path):
@@ -116,9 +119,7 @@ def test_bad_values_give_400_store_nothing_and_keep_the_typed_values(tmp_path):
         c = browser(app)
         before = app.state.lib.settings()
         for change, fix in (
-            ({"ollama_url": "file:///etc/passwd"}, "must start with http://"),
-            ({"context_tokens": "0"}, "at least 1"),
-            ({"context_tokens": "lots"}, "at least 1"),
+            ({"server_url": "file:///etc/passwd"}, "must start with http://"),
             ({"max_pages": "-1"}, "no limit, for example: 0"),
             ({"max_pages": "lots"}, "no limit, for example: 0"),
         ):
@@ -156,7 +157,7 @@ def test_test_shows_seconds_or_the_error_without_saving(tmp_path):
         c = browser(app)
         before = app.state.lib.settings()
 
-        r = c.post("/settings/test", data=FORM | {"test": "chat", "context_tokens": "99"})
+        r = c.post("/settings/test", data=FORM | {"test": "chat", "max_pages": "99"})
         assert r.status_code == 200
         assert "Chat model: OK in 0.0 s" in r.text
         assert client.chat_calls  # the typed model was asked
@@ -174,27 +175,26 @@ def test_test_shows_seconds_or_the_error_without_saving(tmp_path):
         assert c.post("/settings/test", data=FORM | {"test": "other"}).status_code == 400
 
 
-def test_ollama_down_still_shows_the_page(tmp_path):
+def test_llama_cpp_down_still_shows_the_page(tmp_path):
     client = FakeClient(models=MODELS)
     with make_app(tmp_path, client) as app:
         app.state.lib.set_settings(chat_model="alpha-chat")
         client.down = True
         r = browser(app).get("/settings")
         assert r.status_code == 200
-        assert "Ollama is not answering" in r.text and "Check again" in r.text
-        # Unknown, not missing: Ollama could not be asked.
+        assert "llama.cpp is not answering" in r.text and "Check again" in r.text
+        # Unknown, not missing: llama.cpp could not be asked.
         assert selected(r.text, "chat_model") == ("alpha-chat", "alpha-chat")
 
         # After a Test the page sits at /settings/test; Check again still goes to /settings.
         r = browser(app).post("/settings/test", data=FORM | {"test": "chat"})
-        assert "is it running?" in r.text and 'formaction="/settings"' in r.text
+        assert "is llama-server running?" in r.text and 'formaction="/settings"' in r.text
 
 
-def test_no_models_shows_the_pull_commands(tmp_path):
+def test_no_models_shows_the_setup_steps(tmp_path):
     with make_app(tmp_path, FakeClient(models={})) as app:
         html = browser(app).get("/settings").text
-        assert f"ollama pull {DEFAULT_CHAT_MODEL}" in html
-        assert f"ollama pull {DEFAULT_EMBED_MODEL}" in html
+        assert "llama.cpp has no models" in html and "Start <code>llama-server</code>" in html
         assert options(html, "chat_model") == [""]
 
 
@@ -204,7 +204,7 @@ def test_data_folder_is_shown(tmp_path):
         assert str(tmp_path / "data") in html
 
 
-def test_ollama_text_is_escaped_and_inside_hx_disable(tmp_path):
+def test_llama_cpp_text_is_escaped_and_inside_hx_disable(tmp_path):
     hostile = '<b hx-get="/x">m</b>'
     with make_app(tmp_path, FakeClient(models={hostile: None})) as app:
         app.state.lib.set_settings(chat_model=hostile)
@@ -214,16 +214,16 @@ def test_ollama_text_is_escaped_and_inside_hx_disable(tmp_path):
         assert form.split(">", 1)[0].endswith("hx-disable")
 
 
-def test_settings_says_ollama_answers_and_what_it_has(tmp_path):
+def test_settings_says_llama_cpp_answers_and_what_it_has(tmp_path):
     client = FakeClient(models={"alpha-chat": ["completion"], "beta-embed": ["embedding"]})
     with make_app(tmp_path, client) as app, browser(app) as c:
         page = c.get("/settings").text
-    assert f"Ollama answers at {OLLAMA_URL} and has 2 models installed." in page
+    assert f"llama.cpp answers at {SERVER_URL} and offers 2 models." in page
 
 
-def test_saving_while_ollama_is_down_keeps_the_suggestions(tmp_path):
-    # First run: Ollama is not reachable, so the pickers offer only "(none)" and the user
-    # saves just a corrected address. Once Ollama answers, the installed defaults are chosen.
+def test_saving_while_llama_cpp_is_down_keeps_the_suggestions(tmp_path):
+    # First run: llama.cpp is not reachable, so the pickers offer only "(none)" and the user
+    # saves just a corrected address. Once llama.cpp answers, the installed defaults are chosen.
     client = FakeClient(
         models={DEFAULT_CHAT_MODEL: ["completion"], DEFAULT_EMBED_MODEL: ["embedding"]}
     )

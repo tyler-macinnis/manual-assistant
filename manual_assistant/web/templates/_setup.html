@@ -1,22 +1,25 @@
-{# The first-run panel. Needs `setup` from core.setup_state(). Ollama's text is untrusted. #}
+{# The first-run panel. Needs `setup` from core.setup_state(). llama.cpp's text is untrusted. #}
 {% if setup.state %}
 <section class="notice setup" aria-labelledby="setup-title" hx-disable>
   {% if setup.state == "down" %}
-  <h2 id="setup-title">Ollama is not answering</h2>
-  <p>Ollama does not answer at <code>{{ setup.address }}</code>: {{ setup.error }}</p>
-  <p>Start Ollama, or change its address in <a href="/settings">Settings</a>. You can still search: questions return the matching passages.</p>
+  <h2 id="setup-title">llama.cpp is not answering</h2>
+  <p>llama.cpp does not answer at <code>{{ setup.address }}</code>: {{ setup.error }}</p>
+  <p>Start <code>llama-server</code> with a chat model and an embedding model (<a href="{{ README }}" target="_blank" rel="noopener">the steps<span class="visually-hidden"> (opens in a new tab)</span></a>), or change its address in <a href="/settings">Settings</a>. You can still search: questions return the matching passages.</p>
   {% elif setup.state == "no-models" %}
-  <h2 id="setup-title">Ollama has no models</h2>
-  <p>Ollama answers at <code>{{ setup.address }}</code> but has no models installed. Install a chat model and an embedding model, for example:</p>
-  <pre>ollama pull {{ DEFAULT_CHAT_MODEL }}
-ollama pull {{ DEFAULT_EMBED_MODEL }}</pre>
+  <h2 id="setup-title">llama.cpp has no models</h2>
+  <p>llama.cpp answers at <code>{{ setup.address }}</code> but offers no models. Start <code>llama-server</code> with a chat model and an embedding model: <a href="{{ README }}" target="_blank" rel="noopener">the steps<span class="visually-hidden"> (opens in a new tab)</span></a>.</p>
   <p>You can still search: questions return the matching passages.</p>
   {% else %}
   <h2 id="setup-title">Choose your models</h2>
+  {% if setup.missing %}
   <p>Not chosen yet: {{ setup.missing|join(" and ") }} model.
     {%- if "chat" in setup.missing %} Until then, questions return the matching passages.{% endif %}
     {%- if "embedding" in setup.missing %} Search is by keyword only.{% endif %}</p>
-  <p>Installed:</p>
+  {% endif %}
+  {% if setup.gone %}
+  <p>Chosen, but llama.cpp does not offer {% if setup.gone|length > 1 %}them{% else %}it{% endif %}: {% for name in setup.gone %}<code>{{ name }}</code>{% if not loop.last %} and {% endif %}{% endfor %}. A model set up for Ollama has another name here.</p>
+  {% endif %}
+  <p>llama.cpp offers:</p>
   <ul>{% for name in setup.installed %}<li><code>{{ name }}</code></li>{% endfor %}</ul>
   <p><a href="/settings">Choose them in Settings</a></p>
   {% endif %}

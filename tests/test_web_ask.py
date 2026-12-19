@@ -157,7 +157,7 @@ def test_no_chat_model_gives_passages(tmp_path):
     assert "<details open>" in html and "up to 12 volts" in html
 
 
-def test_ollama_down_gives_passages(tmp_path):
+def test_llama_cpp_down_gives_passages(tmp_path):
     client = FakeClient()
     with make_app(tmp_path, client) as app:
         ready(app)
@@ -166,8 +166,8 @@ def test_ollama_down_gives_passages(tmp_path):
         job = start(c, "How many volts?")
         page = c.get(f"/?job={job}")
         html = finish(c, job)[-1]
-    assert page.status_code == 200 and "Ollama is not answering" in page.text
-    assert "could not reach Ollama" in html and "up to 12 volts" in html
+    assert page.status_code == 200 and "llama.cpp is not answering" in page.text
+    assert "could not reach llama.cpp" in html and "up to 12 volts" in html
 
 
 def test_empty_library_starts_no_job(tmp_path):

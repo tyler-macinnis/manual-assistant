@@ -20,7 +20,7 @@ NEW = Release("9.9.9", updates.DOWNLOADS + "/v9.9.9/setup.exe", "0" * 64, 1000)
 PAGES = ("/", "/library", "/history", "/settings")
 # The real one, taken before the autouse fixture in conftest.py replaces it for every test.
 CHECK_IN_BACKGROUND = update_page.Updater.check_in_background
-FORM = {"ollama_url": "http://127.0.0.1:11434", "context_tokens": "8192", "max_pages": "0"}
+FORM = {"server_url": "http://127.0.0.1:8080", "max_pages": "0"}
 
 
 @pytest.fixture

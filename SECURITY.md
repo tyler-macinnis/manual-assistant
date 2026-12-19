@@ -29,7 +29,7 @@ Every PDF is treated as hostile input. It is parsed by:
     `vendor.json`, the eval and scripting greps in `tests/test_web_core.py`, the text-span count
     guard in `viewer.js`, and the browser test.
 
-Text from a PDF, from the model and from Ollama is escaped on every surface: Jinja autoescape
+Text from a PDF, from the model and from llama.cpp is escaped on every surface: Jinja autoescape
 on the pages, inside `hx-disable` containers so htmx ignores any attribute in it; control
 characters dropped on the command line. `tests/test_web_hostile.py` feeds the pages hostile
 text.
@@ -52,9 +52,10 @@ A valid citation is still not a correct reading, so check the cited page.
   `Cross-Origin-Resource-Policy: same-origin`, and `Cache-Control: no-store` on pages. There
   are no CORS headers, so another site cannot read a response.
 - Size limits: 500 MB per upload, 64 KB for any other POST.
-- **Outbound requests:** to the Ollama address in Settings and, for updates, to GitHub;
+- **Outbound requests:** to the llama.cpp address in Settings and, for updates, to GitHub;
   nothing else. `tests/test_web_outbound.py` checks this.
-  - The Ollama client ignores proxy settings, the system's included, and refuses redirects.
+  - The llama.cpp client ignores proxy settings, the system's included, and refuses redirects.
+    It sends no API key, so it cannot use a `llama-server` started with `--api-key`.
   - The update check is one GET of
     `https://api.github.com/repos/tyler-macinnis/manual-assistant/releases/latest` when the app
     starts, or when you press **Check for a new version now** in Settings. It carries the
@@ -62,9 +63,12 @@ A valid citation is still not a correct reading, so check the cited page.
   - **Update now** downloads the installer from this repository's release on `github.com`,
     which redirects to GitHub's file host. See "Updates" below.
   - These two requests use the system's proxy settings and follow redirects only to `https`.
-- **A remote Ollama address receives your document text**: the retrieved passages go to it with
-  every question, and the documents' text when they are embedded. The default is
-  `http://127.0.0.1:11434`, this computer.
+- **A remote llama.cpp address receives your document text**: the retrieved passages go to it
+  with every question, and the documents' text when they are embedded. The default is
+  `http://127.0.0.1:8080`, this computer.
+- **`llama-server` is a separate program with its own exposure.** By default it listens on
+  127.0.0.1 only, with no API key, and answers any program on this computer. Do not start it
+  with `--host 0.0.0.0` on a network you do not trust.
 - **Other programs running as you can reach the pages.** The port is local, not private to
   you as a user; anything on this computer that can connect to 127.0.0.1 can read the library
   through it while the app runs.
@@ -78,8 +82,8 @@ Everything is in the data folder: `%LOCALAPPDATA%\manual-assistant` on Windows,
 `~/Library/Application Support/manual-assistant` on macOS, `~/.local/share/manual-assistant`
 on Linux, or the folder `MANUAL_ASSISTANT_DATA` or `--data` names.
 
-- `library.sqlite`: the documents' text in chunks, their vectors, the settings (models, Ollama
-  address, context size, page limit, the update check) and **every question and answer**,
+- `library.sqlite`: the documents' text in chunks, their vectors, the settings (models, llama.cpp
+  address, page limit, the update check) and **every question and answer**,
   with the passages cited, until you clear History.
 - `pdfs/`: each PDF as added, named by its SHA-256.
 - `uploads/`: files being received from the browser; each is removed once read, and leftovers
