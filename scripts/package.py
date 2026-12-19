@@ -4,7 +4,7 @@
     python scripts/package.py
 
 dist/ then holds manual-assistant-VERSION-windows.zip, the wheel and SHA256SUMS.txt.
-The pull-request job, the release workflow and a local build all run this one script.
+The CI windows-zip job, the release workflow and a local build all run this one script.
 """
 
 from __future__ import annotations

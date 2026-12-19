@@ -139,6 +139,7 @@ def main(pages: tuple[int, ...] = PAGES, dim: int = 1024, queries: int = 50) -> 
         subprocess.run([*command, str(dim), asked[0]], check=True)
         cold = time.perf_counter() - started
 
+    # Targets: time from start to the first answer (3 s), and an interactive search (200 ms).
     print(f"ready to answer: {ready:.2f} s in process, {cold:.2f} s from a cold start (target 3 s)")
     print(
         f"search: median {statistics.median(times) * 1000:.0f} ms, slowest "

@@ -2,7 +2,8 @@
 settings and the history. No interface code: the command line and the app both call this.
 
     <data>/library.sqlite      Cache's docs table (chunks), chunk_vectors (saved batch by
-                               batch), documents, history, settings
+                               batch), documents, history, settings, and Cache's empty
+                               vectors table (only the evals' own file uses it)
     <data>/pdfs/<sha256>.pdf   each PDF as added, named by content
     <data>/backups/            library.sqlite as it was before each of the last migrations
 """
@@ -495,17 +496,6 @@ class Library:
             self._drop(row[0])
         _remove_file(self._pdf(row[0]))
         return True
-
-    def reindex(self, name: str) -> None:
-        """Queue a document to be read again from its stored PDF; then call process()."""
-        row = self.db.execute("SELECT sha FROM documents WHERE name = ?", (name,)).fetchone()
-        if not row:
-            raise LibraryError(f"No document is named {name}. See the names: manual-assistant list")
-        if not self._intact(row[0]):
-            raise LibraryError(f"The stored copy of {name} is missing or changed. {ADD_AGAIN}")
-        with self.db:
-            self._drop(row[0])
-            self.db.execute("UPDATE documents SET status = 'queued' WHERE name = ?", (name,))
 
     # Questions
 

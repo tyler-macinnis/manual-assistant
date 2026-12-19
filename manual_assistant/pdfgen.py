@@ -1,4 +1,4 @@
-"""Make small text PDFs with pypdf, for tests and the eval fixture."""
+"""Make small text PDFs with pypdf, for the self-test, the tests, the benchmark and the evals."""
 
 from __future__ import annotations
 

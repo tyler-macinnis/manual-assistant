@@ -14,8 +14,8 @@ a = Analysis(
     # carries their licences. Hooks bring pdfminer's cmaps, pdfium.dll and numpy's DLLs.
     datas=collect_data_files("manual_assistant")
     + copy_metadata("manual-assistant", recursive=True),
-    # Never imported by the app; a dev .venv has them (pandas and pyarrow add 100 MB).
-    excludes=["pandas", "pyarrow", "pytest", "_pytest", "playwright"],
+    # Never imported by the app; the release job installs the dev extra alongside.
+    excludes=["pytest", "_pytest", "playwright"],
 )
 exe = EXE(
     PYZ(a.pure),

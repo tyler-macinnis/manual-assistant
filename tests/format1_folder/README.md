@@ -1,8 +1,8 @@
-# A data folder as Stage 1 wrote it
+# A data folder in library format 1
 
-`library.sqlite` and `pdfs/` were written on 2026-12-18 by the Stage 1 library (branch
-`stage-1-library`, commit 8f312ec), not built by hand. `tests/test_upgrade.py` copies this
-folder and opens the copy with the current library, so an upgrade from Stage 1 stays tested.
+`library.sqlite` and `pdfs/` were written on 2026-12-18 by the library at commit 8f312ec
+(format 1), not built by hand. `tests/test_upgrade.py` copies this folder and opens the copy
+with the current library, so an upgrade from format 1 stays tested.
 Never regenerate or edit these files: they are the old format the test needs.
 
 What is in it: `PRAGMA user_version` 1, one document `tiny` (2 pages: "The HSI oscillator runs
@@ -14,20 +14,22 @@ conversion would change the bytes and so the PDF's SHA-256.
 
 ## Commands (PowerShell, from the main checkout, with its `.venv`)
 
+Save the script below as `make_format1_folder.py` in the checkout root, then:
+
 ```powershell
-git worktree add $env:TEMP\ma-stage1-u2 stage-1-library
-$env:MANUAL_ASSISTANT_DATA = "$env:TEMP\ma-stage1-u2-unused"   # never the real data folder
-.venv\Scripts\python.exe make_stage1_folder.py $env:TEMP\ma-stage1-u2 $env:TEMP\ma-stage1-u2-out
-# copy library.sqlite and pdfs\*.pdf from ma-stage1-u2-out into tests\stage1_folder\
-git worktree remove $env:TEMP\ma-stage1-u2
+git worktree add $env:TEMP\ma-format1 8f312ec
+$env:MANUAL_ASSISTANT_DATA = "$env:TEMP\ma-format1-unused"   # never the real data folder
+.venv\Scripts\python.exe make_format1_folder.py $env:TEMP\ma-format1 $env:TEMP\ma-format1-out
+# copy library.sqlite and pdfs\*.pdf from ma-format1-out into tests\format1_folder\
+git worktree remove $env:TEMP\ma-format1
 ```
 
-## make_stage1_folder.py
+## make_format1_folder.py
 
 ```python
-"""Write a data folder with the Stage 1 library (commit 8f312ec), for tests/stage1_folder.
+"""Write a data folder with the library at commit 8f312ec (format 1), for tests/format1_folder.
 
-Usage: python make_stage1_folder.py STAGE1_WORKTREE OUT_FOLDER
+Usage: python make_format1_folder.py WORKTREE OUT_FOLDER
 """
 
 import json

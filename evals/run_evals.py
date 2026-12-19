@@ -142,7 +142,7 @@ def run_chat(model: str, embed_model: str) -> None:
         print(f"  {q['id']} {result.seconds:5.1f}s  {result.answer[:90]}")
 
     fixture = EVALS / "fixtures" / "injection.pdf"
-    # Its own cache: the shared one is what the CLI searches, and this PDF is hostile.
+    # Its own cache: so the hostile PDF never enters data/index.sqlite.
     scratch = Cache(":memory:")
     planted = build_index(
         [scratch.load(fixture.read_bytes(), "PX-100")], scratch, client, embed_model

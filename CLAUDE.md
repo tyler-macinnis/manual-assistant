@@ -7,14 +7,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 A local question-answering app over technical PDFs. It answers only from the loaded
 documents, cites document and page, and declines when the documents do not cover the question.
 Models run through a local Ollama server. It ships as a Windows zip (a PyInstaller one-folder
-build) and installs with pipx or uv. The README is the user-facing description and holds the
-published eval numbers; `CHANGELOG.md` lists what each version changed and `SECURITY.md` the
+build) and installs with pipx or uv. The README is for users and stays short (install, models, use, data,
+limits); `docs/DEVELOPMENT.md` holds how it works and the published eval numbers; `CHANGELOG.md` lists what each version changed and `SECURITY.md` the
 threat model.
-
-## Roadmap
-
-The application is being built from `docs/PLAN.md`, one stage per branch and pull request.
-`docs/PLAN.md` overrides `docs/ROADMAP.md`.
 
 ## Commands
 
@@ -59,8 +54,8 @@ One pipeline, five modules in `manual_assistant/`:
    merged into pypdf's text: inside a table the cells come from pdfplumber, every other line
    stays pypdf's. `_split` repeats a table's caption and header on every piece.
 2. `index.py`: `Index` does BM25 keyword search, embedding search and their fusion. BM25 is pure
-   Python; embedding search is numpy. `Cache` is the SQLite file that stores chunks per PDF and vectors per PDF and
-   embedding model.
+   Python; embedding search is numpy. `Cache` is the SQLite file that stores chunks per PDF and
+   vectors per PDF and embedding model.
 3. `answer.py`: `ask()` retrieves, prompts the chat model for JSON, and validates that every
    cited chunk id was actually retrieved. One retry, then the fixed `NOT_FOUND` answer.
 4. `client.py`: the `LLMClient` protocol and `OllamaClient` (standard library `urllib` only).
@@ -83,10 +78,11 @@ Front ends call only `Library`: `manual_assistant/__main__.py` (command line) an
 - `core.py`: `Guard`, the outermost ASGI layer (Host, method, Origin, size, the CSRF header on
   uploads, and the security headers with `CSP`); `check_csrf`, the app-wide dependency for
   urlencoded forms; the Jinja templates; `Indexer`, one thread that adds, removes and embeds
-  in order (`remove()` and `stop()` cut embedding at the next batch; uploads are streamed to
-  `uploads/` under random names); `setup_state()` for the first-run panel.
-- `ask_page.py` (Ask, polled job stages, History), `library_page.py` (upload, status, remove,
-  the PDF route), `settings_page.py` (model pickers with Test).
+  in order (`remove()` and `stop()` cut embedding at the next batch); `setup_state()` for the
+  first-run panel.
+- `ask_page.py` (Ask, polled job stages, History), `library_page.py` (upload, streamed to
+  `uploads/` under random names; status, remove, the PDF route), `settings_page.py` (model
+  pickers with Test).
 - `viewer_page.py`: `GET /source/{answer_id}/{n}`, the source viewer for one citation.
 - `templates/` (Jinja) and `static/`: `app.css`, the vendored `htmx.min.js` and the vendored
   PDF.js `pdf.min.mjs` and `pdf.worker.min.mjs`, whose version, source and SHA-256 are in
@@ -100,19 +96,20 @@ the self-test and the tests. `__init__.py` holds `__version__`.
 Packaging: `packaging/launch.py` is the zip's entry point (a double-click runs `serve`; on an
 error it waits for Enter), `packaging/manual-assistant.spec` the PyInstaller build, and
 `scripts/package.py` the one build script for CI, the release and a local build. Workflows:
-`.github/workflows/ci.yml` (lint, tests on Ubuntu and Windows, the `windows-zip` job) and
+`.github/workflows/ci.yml` (lint, tests on Ubuntu and Windows, the `windows-zip` job, and the
+keyword-recall check on the pinned ST documents) and
 `release.yml` (on a `v*` tag).
 
-The evals still use `Cache` and `build_index` on `data/index.sqlite`, a separate cache that
-the library does not import.
+The library opens `library.sqlite` through `Cache` (its `docs` table holds the chunks; vectors are
+in `chunk_vectors`). The evals use `Cache` and `build_index` on their own file, `data/index.sqlite`.
 
 Tests never touch Ollama: `tests/fakes.py` is a deterministic `LLMClient`, and
-`manual_assistant/pdfgen.py` builds small PDFs in memory. `tests/conftest.py` points every test
-at a temporary data folder and blocks network calls. `tests/web.py` runs the app on such a folder
-with that fake, through FastAPI's `TestClient`. `tests/test_web_browser.py` runs the viewer in
+`manual_assistant/pdfgen.py` builds small PDFs in memory. `tests/conftest.py` points every test at a
+temporary data folder and blocks network calls. `tests/web.py` runs the app on such a folder with
+that fake, through FastAPI's `TestClient`. `tests/test_web_browser.py` runs the viewer in
 Playwright's Chromium (`python -m playwright install chromium`; CI sets `REQUIRE_BROWSER=1`).
-`tests/stage1_folder/` is a data folder written by an old version; `tests/test_upgrade.py`
-opens a copy of it.
+`tests/format1_folder/` is a data folder written by an old version; `tests/test_upgrade.py` opens a
+copy of it.
 
 ## Rules that span files
 
@@ -145,34 +142,35 @@ re-checking the archive integrity, the file hashes, the eval greps in `tests/tes
 the text-span count guard in `viewer.js` and the browser test.
 
 **The published eval numbers are a dated snapshot.** They were measured on 2026-12-11 with
-the models named beside them. The app does not recommend a model: the user picks one in
-Settings. Changing the prompt, chunking or ranking does not call for re-running the evals. The
-README says the numbers are a snapshot and lists what has changed since.
+the models named beside them. The app pre-selects qwen2.5:7b and qwen3-embedding:0.6b when
+they are installed and no choice has been made; the user chooses others, or "(none)", in
+Settings. Changing the prompt, chunking or ranking does not call for re-running the evals. 
+`docs/DEVELOPMENT.md` says the numbers are a snapshot and lists what has changed since.
 
-**Eval discipline.** Questions are split into a tuning set and a held-out set. Nothing may be
-tuned on held-out questions. If a held-out result drives a change, say so in the README, as
-it already does for the two existing cases. `KEYWORD_RECALL_FLOOR` in `evals/run_evals.py`
-(0.86, 32 of 37) is raised when retrieval improves and never lowered to make CI pass. `evals/results.md` and
+**Eval discipline.** Questions are split into a tuning set and a held-out set. Nothing may be tuned
+on held-out questions. If a held-out result drives a change, say so in `docs/DEVELOPMENT.md`, as it already
+does for the two existing cases. `KEYWORD_RECALL_FLOOR` in `evals/run_evals.py` (0.86, 32 of 37) is
+raised when retrieval improves and never lowered to make CI pass. `evals/results.md` and
 `evals/comparison.md` are generated by `report`; do not edit them by hand.
 
 The model evals are a tool for comparing models. A build never runs them and never waits for
 them.
 
-**Cache keys.** Chunk ids are `"{doc name}:{n}"`, and the cache keeps one document per name.
-Bump `CHUNKER_VERSION` in `ingest.py` whenever chunking output changes, or old chunks will be
-served from the cache. A pdfplumber upgrade that changes tables needs the same bump. Vectors are keyed by sha, chunker version, embedding model and its document prefix, and
-saved per batch with the batch's first chunk. `Cache` and its `vectors` table stay for the
-evals. A change
-to the stored data ships with the code that upgrades an existing data folder by itself or
-rebuilds it automatically, so the user never has to delete anything. A schema change to
-`library.sqlite` is a new step appended to `MIGRATIONS`; old steps are never edited. The same
-file under two names is refused. Re-chunking from the stored PDFs after a `CHUNKER_VERSION`
-bump is automatic in the app; on the command line, `manual-assistant add` with no files does it.
+**Cache keys.** Chunk ids are `"{doc name}:{n}"`, and the cache keeps one document per name. Bump
+`CHUNKER_VERSION` in `ingest.py` whenever chunking output changes, or old chunks will be served from
+the cache. A pdfplumber upgrade that changes tables needs the same bump. Vectors are keyed by sha,
+chunker version, embedding model and its document prefix, and saved per batch with the batch's first
+chunk. `Cache` and its `vectors` table stay for the evals. A change to the stored data ships with
+the code that upgrades an existing data folder by itself or rebuilds it automatically, so the user
+never has to delete anything. A schema change to `library.sqlite` is a new step appended to
+`MIGRATIONS`; old steps are never edited. The same file under two names is refused. Re-chunking from
+the stored PDFs after a `CHUNKER_VERSION` bump is automatic in the app; on the command line,
+`manual-assistant add` with no files does it.
 
-**Upgrades keep the library.** `migrate()` backs up `library.sqlite` to `backups/` before the
-first pending step, and refuses to migrate when the backup fails. `tests/stage1_folder/` is the
-old format the upgrade test needs: never regenerate or edit it (its README says how it was
-made), and always open a copy.
+**Upgrades keep the library.** `migrate()` backs up `library.sqlite` to `backups/` before the first
+pending step, and refuses to migrate when the backup fails. `tests/format1_folder/` is the old
+format the upgrade test needs: never regenerate or edit it (its README says how it was made), and
+always open a copy.
 
 **One version, checked at release.** The version is written only in
 `manual_assistant/__init__.py`; `pyproject.toml` reads it. `scripts/package.py` refuses a build
@@ -196,19 +194,18 @@ itself and requires its table row; keep that check.
 The chunk reference test pins `tables=False`, and the table-free PDFs are checked with
 `tables=True`.
 
-**Dependencies.** numpy and pdfplumber are core. pdfplumber is pinned `<0.12`, with a
-pdfminer.six floor of 20251107. A new dependency is allowed when its pull request says why it is needed and
-its license permits MIT distribution. Vendored JavaScript counts, and the app serves it itself,
-never from a CDN. Anything heavy (an ML runtime, or a system binary such as Tesseract) is an
-optional extra. Playwright is dev-only: it runs the browser test.
+**Dependencies.** numpy and pdfplumber are core. pdfplumber is pinned `<0.12`, with a pdfminer.six
+floor of 20251107. A new dependency is allowed when its pull request says why it is needed and its
+license permits MIT distribution. Vendored JavaScript counts, and the app serves it itself, never
+from a CDN. Anything heavy (an ML runtime, or a system binary such as Tesseract) is an optional
+extra. Playwright is dev-only: it runs the browser test.
 
-**Localhost only.** Every server the app starts binds to `127.0.0.1`: `serve` takes its socket
-from `bind_local()` and has no host option. A page on any site can still send requests to it,
-so `Guard` refuses a Host that is not `127.0.0.1` or `localhost` and a POST whose Origin is not
-the app, and every POST carries the process's CSRF token (a hidden field, or the header htmx
-sends). The app makes no outbound request except to the Ollama address in Settings;
-`tests/test_web_outbound.py` checks it. Only the optional team server (roadmap Phase 9) may
-listen wider, and only with authentication on.
+**Localhost only.** Every server the app starts binds to `127.0.0.1`: `serve` takes its socket from
+`bind_local()` and has no host option. A page on any site can still send requests to it, so `Guard`
+refuses a Host that is not `127.0.0.1` or `localhost` and a POST whose Origin is not the app, and
+every POST carries the process's CSRF token (a hidden field, or the header htmx sends). The app
+makes no outbound request except to the Ollama address in Settings; `tests/test_web_outbound.py`
+checks it. Nothing the app starts listens beyond 127.0.0.1.
 
 ## Conventions
 
@@ -216,5 +213,5 @@ listen wider, and only with authentication on.
   `pyproject.toml`.
 - Comments say why, not what, and error messages are written for the person who will read
   them, including the command that fixes the problem.
-- The README reports results and limits plainly, misses included. Keep that tone when editing
-  it.
+- `docs/DEVELOPMENT.md` reports results and limits plainly, misses included. Keep that tone when
+  editing it, and keep the README to what a user needs.

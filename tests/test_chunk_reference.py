@@ -1,7 +1,8 @@
 """Chunking must not change: fixed fixtures give exactly the chunks recorded in
-chunk_reference.json, which was written by the chunker as it was before Stage 3. That holds
-both ways: with table reading off, and with it on, since none of these PDFs has a ruled table
-("outlined" has a "Table 1." caption, so pdfplumber does look at it).
+chunk_reference.json, which was written by chunker version 2, the 0.1.0 chunker, before table
+reading and before the page limit became a setting. That holds both ways: with table reading
+off, and with it on, since none of these PDFs has a ruled table ("outlined" has a "Table 1."
+caption, so pdfplumber does look at it).
 
 Run `python -m tests.test_chunk_reference` to write the reference again. Do that only when
 chunking is meant to change, and bump CHUNKER_VERSION in the same commit.

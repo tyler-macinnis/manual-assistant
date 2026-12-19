@@ -1,5 +1,5 @@
 """Hostile text from a PDF, the model or Ollama, on every page: escaped, never run, never
-fetched, and inside hx-disable so htmx ignores it. The port of the Streamlit page's test."""
+fetched, and inside hx-disable so htmx ignores it."""
 
 import hashlib
 import json

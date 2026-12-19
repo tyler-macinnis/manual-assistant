@@ -111,7 +111,7 @@ def test_cache_reads_and_embeds_a_pdf_only_once(tmp_path, monkeypatch):
     assert again.chunks == doc.chunks and again.sha256 == doc.sha256
     index = build_index([again], cache, client, "fake-embed")
     assert len(client.embed_calls) == 1
-    assert [d.name for d in cache.documents()] == ["m"]
+    assert cache.db.execute("SELECT name FROM docs").fetchall() == [("m",)]
     index.search("intro", mode="embedding")  # only the query is embedded
     assert len(client.embed_calls) == 2 and len(client.embed_calls[1]) == 1
 
@@ -125,7 +125,8 @@ def test_a_new_revision_replaces_the_old_one_under_the_same_name():
     old = cache.load(make_pdf([["1 A", "revision one says 3.6 V", "x"]]), "man")
     build_index([old], cache, FakeClient(), "fake-embed")
     new = cache.load(make_pdf([["1 A", "revision two says 4.0 V", "x"]]), "man")
-    assert [d.sha256 for d in cache.documents()] == [new.sha256]  # no colliding "man:0"
+    # Only the new revision is left, so no "man:0" collides.
+    assert cache.db.execute("SELECT sha FROM docs").fetchall() == [(new.sha256,)]
     assert cache.db.execute("SELECT COUNT(*) FROM vectors").fetchone() == (0,)
 
 
@@ -160,16 +161,6 @@ def test_hybrid_keeps_a_chunk_only_one_search_is_sure_of():
     index = Index(chunks, vectors, lambda q: [1.0, 0.0])
     assert "d:0" in [c.id for c in index.search("voltage rail", k=5)]
     assert len(index.search("voltage rail", k=5)) == 5
-
-
-def test_cache_remove():
-    cache = Cache(":memory:")
-    a = cache.load(make_pdf([["1 Intro", "Some text here."] * 2]), "a")
-    b = cache.load(make_pdf([["1 Other", "Different words there."] * 2]), "b")
-    build_index([a, b], cache, FakeClient(), "fake-embed")
-    cache.remove("a")
-    assert [d.name for d in cache.documents()] == ["b"]
-    assert cache.db.execute("SELECT DISTINCT sha FROM vectors").fetchall() == [(b.sha256,)]
 
 
 # numpy must rank exactly as the Python loop it replaced. LoopIndex is that loop, kept as the

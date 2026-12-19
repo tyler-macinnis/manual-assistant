@@ -1,4 +1,4 @@
-"""Upgrading a data folder: the Stage 1 fixture, the backup taken before a migration, and the
+"""Upgrading a data folder: the format 1 fixture, the backup taken before a migration, and the
 message for a folder that cannot be written."""
 
 import os
@@ -16,13 +16,13 @@ from manual_assistant.library import Library, LibraryError
 
 from .fakes import FakeClient
 
-FIXTURE = Path(__file__).parent / "stage1_folder"  # see its README.md; never open it in place
+FIXTURE = Path(__file__).parent / "format1_folder"  # see its README.md; never open it in place
 UNWRITABLE = "cannot be written, so the library cannot open"
 
 
 @pytest.fixture
 def folder(tmp_path):
-    copy = tmp_path / "stage1"
+    copy = tmp_path / "format1"
     shutil.copytree(FIXTURE, copy, ignore=shutil.ignore_patterns("README.md"))
     return copy
 
@@ -43,16 +43,16 @@ def backups(folder: Path) -> list[str]:
     return sorted(p.name for p in (folder / "backups").glob("*"))
 
 
-def test_the_fixture_is_a_stage_1_folder():
+def test_the_fixture_is_a_format_1_folder():
     assert query(FIXTURE / "library.sqlite", "PRAGMA user_version") == [(1,)]
     assert "chunk_vectors" not in tables(FIXTURE / "library.sqlite")
     assert not [p for p in FIXTURE.iterdir() if p.name.endswith(("-wal", "-shm", "-journal"))]
 
 
-def test_a_stage_1_folder_opens_with_its_documents(folder):
+def test_a_format_1_folder_opens_with_its_documents(folder):
     lib = Library(folder, FakeClient())
     try:
-        # The migration carried Stage 1's vectors over before anything was read again.
+        # The migration carried the format 1 vectors over before anything was read again.
         assert lib.db.execute("SELECT count(*) FROM chunk_vectors").fetchone()[0] >= 1
         assert [d.name for d in lib.documents()] == ["tiny"]
         assert lib.process() == ""
