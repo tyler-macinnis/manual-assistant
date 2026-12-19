@@ -20,6 +20,10 @@ router = APIRouter()
 
 
 WORKING = ("queued", "reading", "embedding")
+READ_ONLY = (
+    "cannot be written. Make it writable, or use another folder: set MANUAL_ASSISTANT_DATA "
+    "and start the app again."
+)
 
 
 def _status(request: Request) -> dict:
@@ -46,13 +50,11 @@ def library(request: Request) -> Response:
     status = _status(request)  # before the table: a job ending in between leaves it polling
     with locked(request) as lib:
         docs = lib.documents()
-    # The service's wording is for the command line; here the fix is the button beside it.
-    note = request.app.state.indexer.note.replace("run the command again", "use Try again")
     return render(
         request,
         "library.html",
         docs=docs,
-        note=note,
+        note=request.app.state.indexer.note,
         limit_mb=core.UPLOAD_LIMIT // (1024 * 1024),
         **status,
     )
@@ -85,8 +87,13 @@ def upload(
             refused.append((name, f"{name} is not a PDF."))
             continue
         file.file.seek(0)
-        # A random name: the uploaded one is untrusted.
-        fd, path = tempfile.mkstemp(suffix=".pdf", dir=request.app.state.uploads)
+        try:
+            # A random name: the uploaded one is untrusted.
+            fd, path = tempfile.mkstemp(suffix=".pdf", dir=request.app.state.uploads)
+        except OSError:
+            data = request.app.state.lib.data
+            refused.append((name, f"{name} was not added: the data folder {data} {READ_ONLY}"))
+            continue
         with os.fdopen(fd, "wb") as out:
             shutil.copyfileobj(file.file, out, 1 << 20)
         good.append((name, Path(path)))

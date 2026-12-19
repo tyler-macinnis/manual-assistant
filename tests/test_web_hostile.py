@@ -12,10 +12,10 @@ import pytest
 
 from manual_assistant.client import OLLAMA_URL, AIError
 from manual_assistant.ingest import doc_name
+from manual_assistant.pdfgen import make_pdf
 from manual_assistant.web import core
 
 from .fakes import FakeClient
-from .pdfgen import make_pdf
 from .web import BASE, browser, make_app
 
 STRINGS = (

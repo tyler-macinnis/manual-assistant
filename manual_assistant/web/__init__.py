@@ -19,6 +19,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp
 
+from .. import __version__
 from ..client import LLMClient
 from ..library import ORPHAN_AGE, Library, LibraryError
 from . import ask_page, library_page, settings_page, viewer_page
@@ -107,6 +108,19 @@ def bind_local(first: int = PORT, count: int = PORTS) -> socket.socket:
     )
 
 
+def _config(app: FastAPI, port: int) -> uvicorn.Config:
+    """How the app is served, by serve() and by the self-test."""
+    return uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=port,
+        access_log=False,
+        proxy_headers=False,
+        server_header=False,
+        log_level="warning",
+    )
+
+
 def serve(
     data: str | Path | None = None, client: LLMClient | None = None, browser: bool = True
 ) -> int:
@@ -117,20 +131,15 @@ def serve(
         port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
         taken = f" ({PORT} was taken)" if port != PORT else ""
-        print(f"Manual assistant: {url}{taken}. Ctrl+C stops it.", flush=True)
+        print(
+            f"Manual assistant {__version__}: {url}{taken}. Data folder: {app.state.lib.data}. "
+            "Keep this window open while you use the app; closing it (or Ctrl+C) stops it.",
+            flush=True,
+        )
         if browser:
             webbrowser.open(url)
-        config = uvicorn.Config(
-            app,
-            host="127.0.0.1",
-            port=port,
-            access_log=False,
-            proxy_headers=False,
-            server_header=False,
-            log_level="warning",
-        )
         with sock:
-            uvicorn.Server(config).run(sockets=[sock])
+            uvicorn.Server(_config(app, port)).run(sockets=[sock])
     finally:
         close(app)
     return 0

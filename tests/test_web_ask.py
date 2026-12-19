@@ -8,9 +8,9 @@ import time
 
 from manual_assistant.__main__ import main
 from manual_assistant.answer import excerpt
+from manual_assistant.pdfgen import make_pdf
 
 from .fakes import FakeClient
-from .pdfgen import make_pdf
 from .web import add_doc, ask, browser, make_app
 
 MANUAL = make_pdf(

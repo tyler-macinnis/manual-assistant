@@ -20,7 +20,10 @@ def http_error(code: int, body: bytes) -> urllib.error.HTTPError:
 @pytest.mark.parametrize(
     ("failure", "message"),
     [
-        (http_error(404, b'{"error":"model not found"}'), "'m' is not installed"),
+        (
+            http_error(404, b'{"error":"model not found"}'),
+            "^model m is not installed: ollama pull m, or choose another in Settings$",
+        ),
         (http_error(400, b'{"error":"invalid input type"}'), "HTTP 400: invalid input type"),
         (http_error(500, b"<html>"), "Ollama returned HTTP 500$"),
         (urllib.error.URLError(TimeoutError()), "did not answer in time"),

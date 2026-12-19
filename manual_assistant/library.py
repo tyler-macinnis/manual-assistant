@@ -4,6 +4,7 @@ settings and the history. No interface code: the command line and the app both c
     <data>/library.sqlite      Cache's docs table (chunks), chunk_vectors (saved batch by
                                batch), documents, history, settings
     <data>/pdfs/<sha256>.pdf   each PDF as added, named by content
+    <data>/backups/            library.sqlite as it was before each of the last migrations
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ MAX_PAGE_LIMIT = 1_000_000  # no PDF is longer; a huge limit overflowed SQLite's
 GENERATION = "vector_generation"  # settings key: counts deletions of chunk_vectors
 PASSAGES = "These are the matching passages."
 CHECK_OLLAMA = "Check Ollama, then ask again (manual-assistant models --test)."
+BACKUPS = 3  # copies of library.sqlite kept from before the latest migrations
 INDEXING = (
     "Your documents are still being indexed. Ask again when the Library page shows them "
     "ready (manual-assistant list)."
@@ -113,14 +115,24 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_create_tables, _vecto
 def migrate(
     db: sqlite3.Connection,
     migrations: Sequence[Callable[[sqlite3.Connection], None]] = MIGRATIONS,
+    backups: Path | None = None,
 ) -> int:
-    """Apply the pending steps, each in its own transaction; returns the version reached."""
-    if db.execute("PRAGMA user_version").fetchone()[0] > len(migrations):
+    """Apply the pending steps, each in its own transaction; returns the version reached.
+    With backups, a database that has tables is copied there before the first step."""
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version > len(migrations):
         raise LibraryError(
-            "This data folder was written by a newer manual-assistant. Upgrade it "
-            "(pip install -U manual-assistant), or use another folder with --data DIR."
+            "This data folder was written by a newer version of Manual assistant. Use that "
+            "version or a later one (the latest zip, or the developer install), or another data "
+            "folder: set MANUAL_ASSISTANT_DATA (or --data DIR on the command line)."
         )
-    for step in range(db.execute("PRAGMA user_version").fetchone()[0], len(migrations)):
+    if (
+        backups
+        and version < len(migrations)
+        and db.execute("SELECT 1 FROM sqlite_master").fetchone()
+    ):
+        _back_up(db, backups, version)
+    for step in range(version, len(migrations)):
         db.execute("BEGIN IMMEDIATE")
         try:
             # Another process may have applied this step while this one waited for the lock.
@@ -132,6 +144,38 @@ def migrate(
             raise
         db.commit()
     return db.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _unwritable(exc: Exception) -> bool:
+    """An error that means the folder cannot be written (8 is SQLITE_READONLY, 14 CANTOPEN)."""
+    if isinstance(exc, sqlite3.OperationalError):
+        return getattr(exc, "sqlite_errorcode", 0) & 0xFF in (8, 14)
+    return isinstance(exc, OSError)
+
+
+def _back_up(db: sqlite3.Connection, backups: Path, version: int) -> None:
+    """Copy the database before it is migrated, so a bad upgrade can be undone by hand."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")  # first, so names sort by time
+    dest = backups / f"library-{stamp}-v{version}.sqlite"
+    try:
+        backups.mkdir(exist_ok=True)
+        target = sqlite3.connect(dest)
+        try:
+            db.backup(target)
+        finally:
+            target.close()
+    except (OSError, sqlite3.Error) as exc:
+        with contextlib.suppress(OSError):
+            dest.unlink(missing_ok=True)  # a partial copy would pass for a good one
+        if _unwritable(exc):
+            raise  # Library() turns it into the read-only message
+        raise LibraryError(
+            f"Could not back up the library in {backups.parent} before upgrading it ({exc}), so "
+            "it was left as it was. Free some disk space, then open the library again."
+        ) from exc
+    for old in sorted(backups.glob("library-*.sqlite"))[:-BACKUPS]:
+        with contextlib.suppress(OSError):
+            old.unlink()
 
 
 @dataclass
@@ -225,29 +269,48 @@ class Library:
 
     def __init__(self, data: str | Path | None = None, client: LLMClient | None = None) -> None:
         self.data = Path(data) if data else default_data_dir()
-        (self.data / "pdfs").mkdir(parents=True, exist_ok=True)
         self.client = client
+        try:
+            self._open()
+        except (OSError, sqlite3.OperationalError) as exc:
+            if not _unwritable(exc):
+                raise
+            raise LibraryError(
+                f"The data folder {self.data} cannot be written, so the library cannot open. "
+                "Make it writable, or use another folder: set MANUAL_ASSISTANT_DATA (or --data "
+                "DIR on the command line)."
+            ) from exc
+        # The index _index() keeps in memory, and the keys it was built for.
+        self._base, self._sizes, self._keyword_key = Index([]), {}, None
+        self._matrix: np.ndarray | None = None
+        self._vectors_key: tuple | None = None
+
+    def _open(self) -> None:
+        (self.data / "pdfs").mkdir(parents=True, exist_ok=True)
+        # The folder itself may refuse new files while library.sqlite can still be written;
+        # SQLite would then fail at the first write, so find out now.
+        tempfile.TemporaryFile(dir=self.data).close()
         path = self.data / "library.sqlite"
         # Migrate before Cache creates its tables, so a newer folder is refused untouched.
         db = sqlite3.connect(path)
         try:
-            migrate(db)
+            migrate(db, backups=self.data / "backups")
         finally:
             db.close()
         self.cache = Cache(path)
         self.db = self.cache.db
         # Chunks from another chunker version (or a crash mid-add) are read again by process().
         # A document left "embedding" by a kill keeps that status: process() resumes it.
-        with self.db:
-            self.db.execute(
-                "UPDATE documents SET status = 'queued' WHERE status IN ('ready', 'embedding') "
-                "AND sha NOT IN (SELECT sha FROM docs WHERE version = ?)",
-                (index.CHUNKER_VERSION,),
-            )
-        # The index _index() keeps in memory, and the keys it was built for.
-        self._base, self._sizes, self._keyword_key = Index([]), {}, None
-        self._matrix: np.ndarray | None = None
-        self._vectors_key: tuple | None = None
+        try:
+            with self.db:
+                self.db.execute(
+                    "UPDATE documents SET status = 'queued' WHERE status IN ('ready', 'embedding') "
+                    "AND sha NOT IN (SELECT sha FROM docs WHERE version = ?)",
+                    (index.CHUNKER_VERSION,),
+                )
+        except BaseException:
+            self.db.close()  # a read-only file fails here; leave no handle open on it
+            raise
 
     def close(self) -> None:
         self.db.close()

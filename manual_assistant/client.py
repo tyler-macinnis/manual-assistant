@@ -117,10 +117,11 @@ class OllamaClient:
             if exc.code == 404 and payload:
                 model = payload["model"]
                 raise AIError(
-                    f"model {model!r} is not installed (run: ollama pull {model})"
+                    f"model {model} is not installed: ollama pull {model}, "
+                    "or choose another in Settings"
                 ) from exc
             try:
-                reason = f": {json.load(exc)['error']}"  # Ollama says why in the reply
+                reason = f": {str(json.load(exc)['error'])[:500]}"  # Ollama says why; capped
             except (ValueError, KeyError, TypeError):
                 reason = ""
             raise AIError(f"Ollama returned HTTP {exc.code}{reason}") from exc

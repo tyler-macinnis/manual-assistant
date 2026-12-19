@@ -4,8 +4,8 @@ import pytest
 
 from manual_assistant import ingest
 from manual_assistant.ingest import Chunk, NoTextLayer, doc_name, read_pdf
+from manual_assistant.pdfgen import make_pdf, ruled_table
 
-from .pdfgen import make_pdf, ruled_table
 from .test_chunk_reference import WORDS
 
 

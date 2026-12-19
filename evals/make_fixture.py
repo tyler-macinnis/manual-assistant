@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from tests.pdfgen import make_pdf  # noqa: E402
+from manual_assistant.pdfgen import make_pdf  # noqa: E402
 
 PAGES = [
     [

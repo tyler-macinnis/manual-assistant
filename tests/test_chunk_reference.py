@@ -14,8 +14,7 @@ from pathlib import Path
 import pytest
 
 from manual_assistant.ingest import read_pdf
-
-from .pdfgen import make_pdf
+from manual_assistant.pdfgen import make_pdf
 
 REFERENCE = Path(__file__).with_name("chunk_reference.json")
 WORDS = (

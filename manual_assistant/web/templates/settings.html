@@ -5,7 +5,7 @@
 <h1>Settings</h1>
 {% include "_setup.html" %}
 {% if saved %}<p class="ok" role="status">Saved.</p>{% endif %}
-{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error|app }}</p>{% endif %}
 
 {# Model names and test results come from Ollama: untrusted, so htmx ignores this form. #}
 {% macro picker(kind, label, names) %}
@@ -21,7 +21,7 @@
 </div>
 {% set result = results.get(kind) %}
 {% if result and result.ok %}<p class="ok" role="status">{{ label }}: OK in {{ "%.1f"|format(result.seconds) }} s</p>
-{% elif result %}<p class="error" role="alert">{{ label }}: {{ result.error }}</p>{% endif %}
+{% elif result %}<p class="error" role="alert">{{ label }}: {{ result.error|app }}</p>{% endif %}
 {% endmacro %}
 
 <form method="post" action="/settings" hx-disable>

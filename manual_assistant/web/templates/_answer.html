@@ -2,7 +2,7 @@
    the library now). Its text came from a PDF, the model or Ollama, so htmx ignores it all. #}
 <article class="answer" hx-disable>
   <p class="question">{{ a.question }}</p>
-  {% if a.note %}<p class="notice" role="note">{{ a.note }}</p>{% endif %}
+  {% if a.note %}<p class="notice" role="note">{{ a.note|app }}</p>{% endif %}
   {% if a.answer %}
   <p class="text">{{ a.answer }}</p>
   {% for notice in a.notices %}<p class="notice" role="note">{{ notice }}</p>{% endfor %}
@@ -23,7 +23,7 @@
   {% elif not a.chat_model %}
   <p class="notice">No chat model is chosen. These are the matching passages. Choose one in <a href="/settings">Settings</a> to get an answer.</p>
   {% else %}
-  <p class="notice">{{ a.message }}</p>
+  <p class="notice">{{ a.message|app }}</p>
   {% endif %}
   <p class="meta">{{ "%.1f"|format(a.seconds) }} s
     {%- if a.retried %} · needed a retry{% endif %}
