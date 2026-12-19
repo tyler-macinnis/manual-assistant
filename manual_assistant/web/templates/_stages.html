@@ -1,0 +1,19 @@
+{# A job's stages, polled until it ends; then its answer. Needs `job` (ask_page.Job or none)
+   and `job_id`. The labels come from the fixed STAGES dict, never from the job. #}
+{% if job is none %}
+<p>That question is no longer here. Ask again, or see <a href="/history">History</a>.</p>
+{% elif job.error %}
+<p class="error">Something went wrong; ask again.</p>
+{% elif job.answer is not none %}
+{% with a=job.answer, names=job.names %}{% include "_answer.html" %}{% endwith %}
+{% else %}
+<div hx-get="/ask/{{ job_id }}" hx-trigger="every 1s" hx-swap="outerHTML">
+  <ol class="stages">
+    {% set ns = namespace(done=true) %}
+    {% for key, label in STAGES.items() if job.chat_model or key == "searching" %}
+    {% if key == job.stage %}{% set ns.done = false %}<li aria-current="step">{{ label }}</li>
+    {% else %}<li{% if ns.done %} class="done"{% endif %}>{{ label }}</li>{% endif %}
+    {% endfor %}
+  </ol>
+</div>
+{% endif %}

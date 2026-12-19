@@ -1,0 +1,170 @@
+"""Hostile text from a PDF, the model or Ollama, on every page: escaped, never run, never
+fetched, and inside hx-disable so htmx ignores it. The port of the Streamlit page's test."""
+
+import json
+import threading
+import time
+from html.parser import HTMLParser
+
+import pytest
+
+from manual_assistant.client import OLLAMA_URL, AIError
+from manual_assistant.ingest import doc_name
+from manual_assistant.web import core
+
+from .fakes import FakeClient
+from .pdfgen import make_pdf
+from .web import browser, make_app
+
+STRINGS = (
+    "<script>alert(1)</script>",
+    "<img src=x onerror=alert(1)>",
+    '<b hx-get="/x" hx-trigger="load">',
+    "![t](http://x/t.png)",
+)
+HOSTILE = " ".join(STRINGS)
+MARKERS = ("alert(1)", 'hx-get="/x"', "http://x")  # one of them is in every hostile text
+# Every page and fragment the app serves with text in it; {job} is the question's job id.
+PAGES = ["/", "/?job={job}", "/ask/{job}", "/history", "/library", "/library/status", "/settings"]
+TEST = "POST /settings/test"
+ESCAPED_ON = ("/?job={job}", "/ask/{job}", "/history", "/library")
+
+TITLE = "1 Ratings " + HOSTILE
+CAUTION = "Caution: " + HOSTILE
+MANUAL = make_pdf([[TITLE, "The maximum supply voltage is 24 V.", CAUTION]], outline=[(TITLE, 0)])
+FILENAME = "file " + HOSTILE + ".pdf"
+NAME = doc_name(FILENAME)  # the uploaded name, as stored
+ANSWER = "answer " + HOSTILE
+QUESTION = "question " + HOSTILE
+CHAT, EMBED = "chat " + HOSTILE, "embed " + HOSTILE
+ERROR = "error " + HOSTILE
+REFUSED = "refused " + HOSTILE
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source"}
+
+
+class Hostile(FakeClient):
+    """Models with hostile names. With fail set, every call fails with hostile text, as an
+    Ollama error can carry any text. Embedding waits for gate, so the indexer can be held busy."""
+
+    def __init__(self, fail: bool) -> None:
+        reply = json.dumps({"answer": ANSWER, "chunk_ids": [f"{NAME}:0"]})
+        super().__init__([reply, "OK"], models={CHAT: ["completion"], EMBED: ["embedding"]})
+        self.fail = fail
+        self.gate = threading.Event()
+        self.gate.set()
+
+    def _check(self) -> None:
+        if self.fail:
+            raise AIError(ERROR)
+
+    def embed(self, model, texts):
+        self.gate.wait(10)
+        return super().embed(model, texts)
+
+
+class Page(HTMLParser):
+    """Every element with its attributes and open ancestors, and every text node."""
+
+    def __init__(self, html: str) -> None:
+        super().__init__()
+        self.open: list[tuple[str, dict]] = []
+        self.elements: list[tuple[str, dict, list[tuple[str, dict]]]] = []
+        self.texts: list[tuple[str, list[tuple[str, dict]]]] = []
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        element = (tag, dict(attrs))
+        self.elements.append((*element, list(self.open)))
+        if tag not in VOID:
+            self.open.append(element)
+
+    def handle_startendtag(self, tag, attrs):
+        self.elements.append((tag, dict(attrs), list(self.open)))
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.open) - 1, -1, -1):
+            if self.open[i][0] == tag:
+                del self.open[i:]
+                break
+
+    def handle_data(self, data):
+        self.texts.append((data, list(self.open)))
+
+
+def visit(tmp_path, client: Hostile) -> tuple[dict, str]:
+    """Each page's response, with hostile text placed everywhere it can come from; the token."""
+    with make_app(tmp_path, client) as app:
+        app.state.lib.set_settings(chat_model=CHAT, embed_model=EMBED)
+        c = browser(app)
+        c.post("/library/upload", files=[("files", (FILENAME, MANUAL, "application/pdf"))])
+        app.state.indexer.wait()
+
+        r = c.post("/ask", data={"question": QUESTION}, follow_redirects=False)
+        job_id = r.headers["location"].split("job=", 1)[1]
+        job, deadline = app.state.jobs[job_id], time.monotonic() + 10
+        while job.answer is None and not job.error and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert job.answer is not None
+
+        # Hold the indexer busy, so the status region polls, with refusals in it.
+        client.gate.clear()
+        amps = make_pdf([["Page two is about amps."]])
+        parts = [("files", ("amps.pdf", amps, "application/pdf"))]
+        c.post("/library/upload", files=[*parts, ("files", (FILENAME, b"<html>", "text/html"))])
+        # A refusal reason can carry a PDF's or Ollama's text; none of today's does.
+        app.state.indexer.refused.append((REFUSED, REFUSED))
+        try:
+            assert app.state.indexer.busy
+            seen = {path: c.get(path.format(job=job_id)) for path in PAGES}
+            form = {"test": "chat", "chat_model": CHAT, "embed_model": EMBED}
+            form |= {"ollama_url": OLLAMA_URL, "context_tokens": "8192"}
+            seen[TEST] = c.post("/settings/test", data=form)
+        finally:
+            client.gate.set()
+        return seen, app.state.csrf
+
+
+@pytest.mark.parametrize(
+    ("fail", "placed"),
+    [
+        (False, ["Ratings " + HOSTILE, CAUTION, ANSWER, QUESTION, CHAT, EMBED, REFUSED]),
+        (True, ["Ratings " + HOSTILE, CAUTION, ERROR, QUESTION, CHAT, EMBED, REFUSED]),
+    ],
+    ids=["answered", "ollama-fails"],
+)
+def test_hostile_text_is_escaped_and_inert_on_every_page(tmp_path, fail, placed):
+    seen, token = visit(tmp_path, Hostile(fail))
+    shown = ""
+    for path, r in seen.items():
+        assert r.status_code == 200, path
+        assert r.headers["content-security-policy"] == core.CSP, path
+        page = Page(r.text)
+        shown += "".join(text for text, _ in page.texts)
+        if path in ESCAPED_ON:
+            assert "&lt;script&gt;" in r.text, path
+
+        labelled = {attrs.get("for") for tag, attrs, _ in page.elements if tag == "label"}
+        for tag, attrs, ancestors in page.elements:
+            assert tag != "img", path
+            if tag == "script":
+                assert attrs == {"src": "/static/htmx.min.js"}, path
+            for name, value in attrs.items():
+                assert not name.startswith("on") and name != "style", (path, name)
+                # A form value is sent back as typed, never fetched: a model name lands there.
+                if name != "value":
+                    assert "http://x" not in (value or ""), (path, name)
+            assert attrs.get("hx-get") != "/x" and attrs.get("hx-trigger") != "load", path
+            if tag in ("input", "select", "textarea") and attrs.get("type") != "hidden":
+                in_label = any(t == "label" for t, _ in ancestors)
+                assert in_label or attrs.get("id") in labelled, (path, tag, attrs)
+            if tag == "form" and ("hx-post" in attrs or attrs.get("method") == "post"):
+                fields = [a for t, a, up in page.elements if any(a2 is attrs for _, a2 in up)]
+                assert {"type": "hidden", "name": "csrf_token", "value": token} in fields, path
+
+        for text, ancestors in page.texts:
+            if any(marker in text for marker in MARKERS):
+                assert any("hx-disable" in attrs for _, attrs in ancestors), (path, text)
+
+    for text in placed:  # each hostile text did reach a page, so the checks above saw it
+        assert text in shown, text

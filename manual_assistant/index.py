@@ -167,7 +167,7 @@ class Cache:
     def __init__(self, path: str | Path = DEFAULT_DB) -> None:
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        # Streamlit reruns the script on other threads.
+        # The web app uses each Library from several threads, one at a time behind a lock.
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript(
             """

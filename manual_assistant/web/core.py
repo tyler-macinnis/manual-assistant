@@ -1,0 +1,253 @@
+"""What every page shares: the request guard, the CSRF check, templates, the shared
+Library, the indexing thread and the first-run state."""
+
+from __future__ import annotations
+
+import hmac
+import mimetypes
+import queue
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from fastapi import HTTPException, Request
+from fastapi.templating import Jinja2Templates
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.responses import PlainTextResponse, Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from ..client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL
+from ..library import Library
+
+HERE = Path(__file__).parent
+UPLOAD_LIMIT = 500 * 1024 * 1024  # bytes per upload request, so per PDF too
+FORM_LIMIT = 64 * 1024  # bytes for any other POST
+CSP = "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+SECURITY_HEADERS = {
+    "content-security-policy": CSP,
+    "x-content-type-options": "nosniff",
+    # Not no-referrer: browsers then send "Origin: null" on form posts, which the guard refuses.
+    "referrer-policy": "same-origin",
+    "cross-origin-resource-policy": "same-origin",
+}
+LOCAL_HOSTS = ("127.0.0.1", "localhost")
+RELOAD = "Reload this page."
+
+# The Windows registry can map .js to text/plain, and nosniff would then block htmx.
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+
+templates = Jinja2Templates(
+    env=Environment(
+        loader=FileSystemLoader(HERE / "templates"), autoescape=True, undefined=StrictUndefined
+    )
+)
+templates.env.globals.update(
+    DEFAULT_CHAT_MODEL=DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL=DEFAULT_EMBED_MODEL
+)
+
+
+def same(given: str, token: str) -> bool:
+    return hmac.compare_digest(given.encode(), token.encode())
+
+
+class Guard:
+    """Outermost ASGI layer. A local server is reachable from any page in the browser, so
+    every request is checked here, in this order, before a route or the body is touched:
+    Host, method, Origin, Content-Length, the CSRF header on multipart, size.
+    Refusals are fixed text that echoes nothing back."""
+
+    def __init__(self, app: ASGIApp, token: str) -> None:
+        self.app = app
+        self.token = token
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        static = scope["path"].startswith("/static/")
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                # Only when unset, so a page (Stage 5's viewer) can send its own policy.
+                for name, value in SECURITY_HEADERS.items():
+                    headers.setdefault(name, value)
+                if not static:
+                    headers.setdefault("cache-control", "no-store")
+            await send(message)
+
+        refusal = await self._refusal(scope, receive)
+        if refusal:
+            await refusal(scope, receive, send_with_headers)
+        else:
+            await self.app(scope, receive, send_with_headers)
+
+    async def _refusal(self, scope: Scope, receive: Receive) -> Response | None:
+        headers = Headers(scope=scope)
+        host = headers.get("host", "")
+        name, _, port = host.partition(":")
+        if name not in LOCAL_HOSTS or not (port == "" or port.isdigit()):
+            # DNS rebinding: a foreign name that resolves to this machine.
+            return PlainTextResponse("Open the address that manual-assistant serve printed.", 400)
+        method = scope["method"]
+        if method in ("GET", "HEAD"):
+            return None
+        if method != "POST":
+            return PlainTextResponse("Only GET and POST are used here.", 405)
+        if headers.get("origin") != f"http://{host}":
+            return PlainTextResponse(RELOAD, 403)
+        length = headers.get("content-length", "")
+        if not length.isdigit():
+            return PlainTextResponse("Send the request with a Content-Length.", 411)
+        multipart = headers.get("content-type", "").startswith("multipart/form-data")
+        # Uploads must carry the header, so a forged upload is refused before it is read.
+        if multipart and not same(headers.get("x-csrf-token", ""), self.token):
+            return PlainTextResponse(RELOAD, 403)
+        if int(length) > (UPLOAD_LIMIT if multipart else FORM_LIMIT):
+            # Read and dropped, so the browser gets this answer, not a reset connection.
+            while (await receive()).get("more_body"):
+                pass
+            if multipart:
+                mb = UPLOAD_LIMIT // (1024 * 1024)
+                text = f"That upload is over {mb} MB. Add the files a few at a time."
+            else:
+                text = "That request is too large."
+            return PlainTextResponse(text, 413)
+        return None
+
+
+async def check_csrf(request: Request) -> None:
+    """App-wide dependency: a POST carries the token as a header (htmx) or as the
+    csrf_token field of a urlencoded form (plain forms). Multipart needs the header."""
+    if request.method in ("GET", "HEAD"):
+        return
+    token = request.app.state.csrf
+    if same(request.headers.get("x-csrf-token", ""), token):
+        return
+    if request.headers.get("content-type", "").startswith("application/x-www-form-urlencoded"):
+        form = await request.form()
+        if same(str(form.get("csrf_token", "")), token):
+            return
+    raise HTTPException(403, RELOAD)
+
+
+def render(request: Request, template: str, status_code: int = 200, **context) -> Response:
+    """A template with the CSRF token added, for base.html and csrf_field()."""
+    return templates.TemplateResponse(
+        request, template, {"csrf": request.app.state.csrf, **context}, status_code=status_code
+    )
+
+
+@contextmanager
+def locked(request: Request) -> Iterator[Library]:
+    """The request handlers' Library. One sqlite connection, so one handler at a time."""
+    with request.app.state.lock:
+        yield request.app.state.lib
+
+
+class Indexer:
+    """Adds, removes and processes in order on one thread with its own Library, so a long
+    read or embed never holds the request lock and a remove cannot race an add.
+
+    shortcut: queued uploads are held in memory until read; Stage 3 reads the stored file.
+    """
+
+    def __init__(self, lib: Library) -> None:
+        self.lib = lib
+        self.progress: dict[str, tuple[str, int, int]] = {}  # name -> (stage, done, total)
+        self.refused: list[tuple[str, str]] = []  # refusals that leave no failed row
+        self.note = ""  # why vectors could not be built, or why a job stopped
+        self._jobs: queue.Queue[Callable[[], None] | None] = queue.Queue()
+        self._thread = threading.Thread(target=self._run, name="indexer", daemon=True)
+        self._thread.start()
+
+    @property
+    def busy(self) -> bool:
+        # Counted by put(), so a page rendered right after a submit already shows busy.
+        return self._jobs.unfinished_tasks > 0
+
+    def add(self, filename: str, data: bytes) -> None:
+        self._jobs.put(lambda: self._add(filename, data))
+
+    def remove(self, name: str | None) -> None:
+        """None removes every document."""
+        self._jobs.put(lambda: self._remove(name))
+
+    def process(self) -> None:
+        self._jobs.put(self._process)
+
+    def wait(self, timeout: float = 30) -> None:
+        deadline = time.monotonic() + timeout
+        while self.busy:
+            if time.monotonic() > deadline:
+                raise TimeoutError("The indexer is still busy.")
+            time.sleep(0.01)
+
+    def stop(self) -> None:
+        self._jobs.put(None)
+        self._thread.join(timeout=10)
+
+    def _run(self) -> None:
+        while (job := self._jobs.get()) is not None:
+            self.progress = {}
+            try:
+                job()
+            except Exception as exc:  # noqa: BLE001 - the thread must outlive a failed job
+                self.note = f"Indexing stopped: {exc}"
+            finally:
+                self._jobs.task_done()
+        self._jobs.task_done()
+
+    def _progress(self, name: str, stage: str, done: int, total: int) -> None:
+        self.progress[name] = (stage, done, total)
+
+    def _add(self, filename: str, data: bytes) -> None:
+        info = self.lib.add(data, filename, self._progress)
+        # A refused replacement or a second name for the same file leaves no failed row.
+        if info.status == "failed" and not any(
+            d.name == info.name and d.sha256 == info.sha256 for d in self.lib.documents()
+        ):
+            self.refused.append((info.name, info.error))
+        self._process()
+
+    def _remove(self, name: str | None) -> None:
+        for doc in self.lib.documents():
+            if name is None or doc.name == name:
+                self.lib.remove(doc.name)
+
+    def _process(self) -> None:
+        self.note = self.lib.process(self._progress)
+
+
+@dataclass
+class Setup:
+    state: str  # "" (nothing to set up) | "down" | "no-models" | "choose"
+    address: str
+    error: str = ""  # from Ollama: untrusted
+    installed: list[str] = field(default_factory=list)  # from Ollama: untrusted
+    missing: list[str] = field(default_factory=list)  # "chat", "embedding"
+
+
+def setup_state(lib: Library) -> Setup:
+    """What the first-run panel says: Ollama down, no models, or a model not chosen."""
+    found, settings = lib.models(), lib.settings()
+    if found.error:
+        return Setup("down", settings.ollama_url, found.error)
+    installed = list(dict.fromkeys(found.chat + found.embed))
+    if not installed:
+        return Setup("no-models", settings.ollama_url)
+    missing = [
+        kind
+        for kind, model in (("chat", settings.chat_model), ("embedding", settings.embed_model))
+        if not model
+    ]
+    return Setup("choose" if missing else "", settings.ollama_url, "", installed, missing)

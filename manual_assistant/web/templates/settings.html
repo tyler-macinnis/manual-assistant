@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field with context %}
+{% block title %}Settings - Manual assistant{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% include "_setup.html" %}
+{% if saved %}<p class="ok" role="status">Saved.</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+{# Model names and test results come from Ollama: untrusted, so htmx ignores this form. #}
+{% macro picker(kind, label, names) %}
+{% set chosen = values[kind ~ "_model"] %}
+<label for="{{ kind }}_model">{{ label }}</label>
+<div class="row">
+  <select id="{{ kind }}_model" name="{{ kind }}_model">
+    <option value=""{% if not chosen %} selected{% endif %}>(none)</option>
+    {% for name in names %}<option value="{{ name }}"{% if name == chosen %} selected{% endif %}>{{ name }}</option>{% endfor %}
+    {% if chosen and chosen not in names %}<option value="{{ chosen }}" selected>{{ chosen }}{% if not models.error %} (not installed){% endif %}</option>{% endif %}
+  </select>
+  <button type="submit" class="secondary" formaction="/settings/test" name="test" value="{{ kind }}">Test {{ label|lower }}</button>
+</div>
+{% set result = results.get(kind) %}
+{% if result and result.ok %}<p class="ok" role="status">{{ label }}: OK in {{ "%.1f"|format(result.seconds) }} s</p>
+{% elif result %}<p class="error" role="alert">{{ label }}: {{ result.error }}</p>{% endif %}
+{% endmacro %}
+
+<form method="post" action="/settings" hx-disable>
+  {{ csrf_field() }}
+  {# Enter in a field presses the first submit button, so the first one saves. #}
+  <button type="submit" class="visually-hidden" tabindex="-1" aria-hidden="true">Save</button>
+  <h2>Models</h2>
+  <p class="hint">Pick from the models Ollama has installed. Test sends one small request and saves nothing.</p>
+  {{ picker("chat", "Chat model", models.chat) }}
+  {{ picker("embed", "Embedding model", models.embed) }}
+  <h2>Ollama</h2>
+  {% if not models.error %}<p class="ok">Ollama answers at {{ setup.address }} and has {{ (models.chat + models.embed)|unique|list|length }} models installed.</p>{% endif %}
+  <label for="ollama_url">Ollama address</label>
+  <input id="ollama_url" name="ollama_url" type="url" required value="{{ values.ollama_url }}">
+  <label for="context_tokens">Context size (tokens)</label>
+  <input id="context_tokens" name="context_tokens" type="number" min="1" step="1" required value="{{ values.context_tokens }}">
+  <p><button type="submit">Save</button></p>
+</form>
+
+<h2>Data</h2>
+<p>Documents, answers and settings are kept in <code>{{ data }}</code></p>
+{% endblock %}

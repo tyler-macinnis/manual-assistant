@@ -69,6 +69,8 @@ def _parser() -> argparse.ArgumentParser:
     settings.add_argument("--embed-model", metavar="M", help='"none" unsets it')
     settings.add_argument("--ollama-url", metavar="URL")
     settings.add_argument("--context-tokens", type=int, metavar="N")
+    serve = commands.add_parser("serve", help="the app in your browser, on this computer only")
+    serve.add_argument("--no-browser", action="store_true", help="do not open a browser")
     return parser
 
 
@@ -76,6 +78,14 @@ def main(argv: list[str] | None = None, client: LLMClient | None = None) -> int:
     args = _parser().parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")  # a console that cannot print "·"
+    if args.command == "serve":
+        from . import web  # here, so the other commands load no web code
+
+        try:
+            return web.serve(args.data, client, browser=not args.no_browser)
+        except LibraryError as exc:
+            say(str(exc), err=True)
+            return 1
     try:
         lib = Library(args.data, client)
     except LibraryError as exc:

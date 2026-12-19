@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field with context %}
+{% block title %}Library: Manual assistant{% endblock %}
+{% block content %}
+<h1>Library</h1>
+{# A file input accepts a drop, so dropping PDFs on the zone uploads them at once. #}
+<form hx-post="/library/upload" hx-encoding="multipart/form-data" hx-trigger="change, submit" hx-target="#status" hx-swap="outerHTML">
+  {{ csrf_field() }}
+  <label class="dropzone" for="files">Drop PDFs here, or choose them
+    <span class="hint">Up to {{ limit_mb }} MB per upload. A scanned PDF without a text layer cannot be read.</span>
+    <input type="file" id="files" name="files" multiple accept=".pdf,application/pdf">
+  </label>
+  <button type="submit">Add</button>
+</form>
+<div role="status">{% include "_status.html" %}</div>
+{% if note %}
+<div class="error">
+  <p hx-disable>{{ note }}</p>
+  <form method="post" action="/library/process">
+    {{ csrf_field() }}
+    <button type="submit">Try again</button>
+  </form>
+</div>
+{% endif %}
+{% include "_docs.html" %}
+{% endblock %}

@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field with context %}
+{% block title %}History · Manual assistant{% endblock %}
+{% block content %}
+<h1>History</h1>
+{% if answers %}
+<details class="confirm">
+  <summary>Clear history</summary>
+  <form method="post" action="/history/clear">
+    {{ csrf_field() }}
+    <p>Delete every saved answer? The documents stay in the library.</p>
+    <button type="submit" class="danger">Clear history</button>
+  </form>
+</details>
+{% if total > answers|length %}<p class="hint">Showing the newest {{ answers|length }} of {{ total }} answers.</p>{% endif %}
+{% for a in answers %}{% include "_answer.html" %}{% endfor %}
+{% else %}
+<p>No saved answers. Ask a question on the <a href="/">Ask</a> page.</p>
+{% endif %}
+{% endblock %}

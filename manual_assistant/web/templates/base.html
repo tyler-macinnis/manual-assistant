@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true,"includeIndicatorStyles":false,"allowNestedOobSwaps":false,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"[45]..","swap":true,"error":true,"swapOverride":"innerHTML"}]}'>
+<title>{% block title %}Manual assistant{% endblock %}</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/htmx.min.js"></script>
+</head>
+<body hx-headers='{{ {"X-CSRF-Token": csrf}|tojson }}'>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top">
+  <p class="brand">Manual assistant</p>
+  <nav aria-label="Pages">
+    <ul>
+      {% for href, label in (("/", "Ask"), ("/library", "Library"), ("/history", "History"), ("/settings", "Settings")) %}
+      <li><a href="{{ href }}"{% if request.url.path == href %} aria-current="page"{% endif %}>{{ label }}</a></li>
+      {% endfor %}
+    </ul>
+  </nav>
+</header>
+<main id="main">
+  <p class="caption">Answers only from the PDFs you load, cites the document and page, and says so when they don't cover the question. Check anything safety-related against the page.</p>
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

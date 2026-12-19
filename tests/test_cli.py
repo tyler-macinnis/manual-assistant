@@ -1,6 +1,9 @@
 """The command line, through main(), with a fake model client and a temporary data folder."""
 
 import json
+import sqlite3
+import subprocess
+import sys
 
 import pytest
 
@@ -146,3 +149,48 @@ def test_cli_exit_codes(tmp_path, pdf, capsys):
     scan = tmp_path / "scan.pdf"
     scan.write_bytes(make_pdf([[]]))
     assert run(capsys, "add", str(scan), str(tmp_path / "missing.pdf"))[0] == 1
+
+
+@pytest.fixture
+def server(monkeypatch):
+    """serve() up to the point it would run: the uvicorn config and the browser it opens."""
+    seen = {"opened": []}
+
+    def run(self, sockets=None):
+        seen["config"], seen["port"] = self.config, sockets[0].getsockname()[1]
+
+    monkeypatch.setattr("uvicorn.Server.run", run)
+    monkeypatch.setattr("webbrowser.open", seen["opened"].append)
+    return seen
+
+
+def test_cli_serve_prints_and_opens_its_address(server, capsys):
+    code, out = run(capsys, "serve")
+    url = f"http://127.0.0.1:{server['port']}"
+    assert code == 0 and f"Manual assistant: {url}" in out and "Ctrl+C stops it." in out
+    assert server["opened"] == [url]
+    config = server["config"]
+    assert (config.host, config.port) == ("127.0.0.1", server["port"])
+    assert not config.access_log and not config.proxy_headers and not config.server_header
+
+
+def test_cli_serve_no_browser(server, capsys):
+    assert run(capsys, "serve", "--no-browser")[0] == 0
+    assert server["opened"] == []
+
+
+def test_cli_serve_refuses_a_newer_data_folder(tmp_path, server, capsys):
+    folder = tmp_path / "newer"
+    Library(folder).close()
+    db = sqlite3.connect(folder / "library.sqlite")
+    db.execute("PRAGMA user_version = 999")
+    db.close()
+    code, out = run(capsys, "--data", str(folder), "serve")
+    assert code == 1 and "newer manual-assistant" in out
+    assert "config" not in server and server["opened"] == []
+
+
+def test_cli_loads_no_web_code_for_other_commands():
+    code = "import sys, manual_assistant.__main__; print('fastapi' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"

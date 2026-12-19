@@ -1,0 +1,2 @@
+{# Every POST form: {% from "_macros.html" import csrf_field with context %} ... {{ csrf_field() }} #}
+{% macro csrf_field() %}<input type="hidden" name="csrf_token" value="{{ csrf }}">{% endmacro %}
