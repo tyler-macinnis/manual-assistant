@@ -1,0 +1,23 @@
+# Changelog
+
+## 0.2.0
+
+- You choose the chat and embedding models from those your Ollama has; the app recommends
+  none. Without a chat model, or with Ollama stopped, a question returns the matching passages.
+- A per-user library holds the PDFs, settings and question history, shared by the app and the
+  command line (`add`, `list`, `remove`, `search`, `ask`, `models`, `settings`).
+- A local web app (`manual-assistant serve`) replaces the Streamlit page: Ask, Library,
+  History and Settings, with a first-run panel for Ollama and its models.
+- Documents of any length are read. Indexing runs in the background and resumes after a
+  restart; a document joins search when it is read and embedded.
+- Ruled tables with a "Table N." caption are read row by row, with the caption and header kept
+  on every piece of a long table.
+- A citation opens the source viewer: the cited page with the cited lines highlighted.
+- A Windows zip (unzip, double-click), a pipx or uv install, `manual-assistant selftest` and
+  `--version`. The library is backed up before an upgrade changes its format, and the messages
+  for Ollama stopping, a removed model and a read-only data folder say what to do.
+
+## 0.1.0 - 2026-12-11
+
+- The prototype: a Streamlit page and a command line that answer from technical PDFs with
+  cited pages, and the evals on two ST documents that picked the models.

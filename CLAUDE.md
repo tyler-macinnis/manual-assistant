@@ -4,10 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A local question-answering prototype over technical PDFs. It answers only from the loaded
+A local question-answering app over technical PDFs. It answers only from the loaded
 documents, cites document and page, and declines when the documents do not cover the question.
-Models run through a local Ollama server. The README is the user-facing description and holds
-the published eval numbers.
+Models run through a local Ollama server. It ships as a Windows zip (a PyInstaller one-folder
+build) and installs with pipx or uv. The README is the user-facing description and holds the
+published eval numbers; `CHANGELOG.md` lists what each version changed and `SECURITY.md` the
+threat model.
 
 ## Roadmap
 
@@ -19,7 +21,7 @@ The application is being built from `docs/PLAN.md`, one stage per branch and pul
 Development is on Windows (PowerShell); the virtual environment is `.venv`.
 
 ```powershell
-pip install -e ".[dev]"               # deps, plus the manual-assistant command
+pip install -e ".[dev,bundle]"        # deps, the manual-assistant command, and PyInstaller
 
 pytest                                # needs no network, no Ollama, no ST files
 pytest tests/test_index.py::test_plural_matches_singular
@@ -34,6 +36,9 @@ manual-assistant ask "question"
 manual-assistant settings --max-pages N   # pages read per PDF; 0 = no limit (the default)
 python scripts/benchmark.py           # times 2,000 pages in a temp folder; no model server
 manual-assistant settings --chat-model qwen2.5:7b   # "none" unsets a model
+manual-assistant selftest             # the app from upload to cited answer, stand-in model
+manual-assistant --version
+python scripts/package.py             # Windows only: zip, frozen self-test, wheel, SHA256SUMS
 # --data DIR (before the command) or MANUAL_ASSISTANT_DATA picks the data folder;
 # python -m manual_assistant works the same
 
@@ -66,7 +71,8 @@ One pipeline, five modules in `manual_assistant/`:
    Statuses are queued, reading, embedding, ready and failed. `chunk_vectors` is saved batch by
    batch, keyed by sha, chunker version, `model|prefix` and the first chunk of the batch, so
    an interrupted embedding resumes. The in-memory `Index` per model is cached and keyed from
-   SQLite, read in one snapshot because the indexer commits batches meanwhile.
+   SQLite, read in one snapshot because the indexer commits batches meanwhile. Before a
+   migration `library.sqlite` is copied to `backups/` (the newest `BACKUPS` = 3 are kept).
 
 Front ends call only `Library`: `manual_assistant/__main__.py` (command line) and the app in
 `manual_assistant/web/`, which `manual-assistant serve` starts:
@@ -86,14 +92,27 @@ Front ends call only `Library`: `manual_assistant/__main__.py` (command line) an
   PDF.js `pdf.min.mjs` and `pdf.worker.min.mjs`, whose version, source and SHA-256 are in
   `vendor.json`. `viewer.js` is our one JavaScript module; it runs only on the viewer page.
 
+Also in the package: `selftest.py` (`manual-assistant selftest`: a table read in a spawned
+worker, then the app on a temporary folder with a built-in stand-in model, from upload to a
+cited answer; it opens no data folder), and `pdfgen.py`, which builds small PDFs in memory for
+the self-test and the tests. `__init__.py` holds `__version__`.
+
+Packaging: `packaging/launch.py` is the zip's entry point (a double-click runs `serve`; on an
+error it waits for Enter), `packaging/manual-assistant.spec` the PyInstaller build, and
+`scripts/package.py` the one build script for CI, the release and a local build. Workflows:
+`.github/workflows/ci.yml` (lint, tests on Ubuntu and Windows, the `windows-zip` job) and
+`release.yml` (on a `v*` tag).
+
 The evals still use `Cache` and `build_index` on `data/index.sqlite`, a separate cache that
 the library does not import.
 
 Tests never touch Ollama: `tests/fakes.py` is a deterministic `LLMClient`, and
-`tests/pdfgen.py` builds small PDFs in memory. `tests/conftest.py` points every test at a
-temporary data folder and blocks network calls. `tests/web.py` runs the app on such a folder
+`manual_assistant/pdfgen.py` builds small PDFs in memory. `tests/conftest.py` points every test
+at a temporary data folder and blocks network calls. `tests/web.py` runs the app on such a folder
 with that fake, through FastAPI's `TestClient`. `tests/test_web_browser.py` runs the viewer in
 Playwright's Chromium (`python -m playwright install chromium`; CI sets `REQUIRE_BROWSER=1`).
+`tests/stage1_folder/` is a data folder written by an old version; `tests/test_upgrade.py`
+opens a copy of it.
 
 ## Rules that span files
 
@@ -150,6 +169,17 @@ rebuilds it automatically, so the user never has to delete anything. A schema ch
 file under two names is refused. Re-chunking from the stored PDFs after a `CHUNKER_VERSION`
 bump is automatic in the app; on the command line, `manual-assistant add` with no files does it.
 
+**Upgrades keep the library.** `migrate()` backs up `library.sqlite` to `backups/` before the
+first pending step, and refuses to migrate when the backup fails. `tests/stage1_folder/` is the
+old format the upgrade test needs: never regenerate or edit it (its README says how it was
+made), and always open a copy.
+
+**One version, checked at release.** The version is written only in
+`manual_assistant/__init__.py`; `pyproject.toml` reads it. `scripts/package.py` refuses a build
+when a tag does not match it, when the installed metadata differs, or when `CHANGELOG.md` has
+no `## VERSION` heading. In the release workflow, the `publish` job is the only job with write
+permission, and it checks out and runs no repository code. Actions stay pinned to commit SHAs.
+
 **Embedding search ranks exactly as the Python loop did.** `tests/test_index.py` keeps the loop
 as the reference. The numpy search is an elementwise multiply and row sum in float64: BLAS `@`
 splits exact ties by row position and would reorder them.
@@ -159,7 +189,10 @@ URL, revision and SHA-256; `data/` is git-ignored. The evals refuse a file that 
 its pin, because the expected page numbers belong to the pinned revision.
 
 **Table reading spawns processes.** Every entry point that reads PDFs keeps an
-`if __name__ == "__main__":` guard, and a frozen build must call `multiprocessing.freeze_support()`.
+`if __name__ == "__main__":` guard, and a frozen build must call
+`multiprocessing.freeze_support()`: `packaging/launch.py` does, first thing. Without it a frozen
+worker fails silently and ingest reads the tables in-process, so the self-test spawns a worker
+itself and requires its table row; keep that check.
 The chunk reference test pins `tables=False`, and the table-free PDFs are checked with
 `tables=True`.
 
