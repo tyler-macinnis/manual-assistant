@@ -18,7 +18,9 @@ if __name__ == "__main__":
             raise
         say(traceback.format_exc(), err=True)
         code = 1
-    if code and double_clicked:
-        # Otherwise the console window closes before the error in it can be read.
+    if code not in (0, 130) and double_clicked:
+        # Otherwise the console window closes before the error in it can be read. Not after
+        # Ctrl+C (130): Windows sends one to close the app for an update, and a window left
+        # waiting here would hold the exe the installer has to replace.
         input("Press Enter to close this window.")
     sys.exit(code)

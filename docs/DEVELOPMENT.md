@@ -17,14 +17,15 @@ manual-assistant serve
 The `MANUAL_ASSISTANT_DATA` environment variable, or `--data DIR` before a command, picks
 another folder. The library starts empty. [SECURITY.md](../SECURITY.md) says what is stored there.
 
-- **Upgrading the exe:** close the app, download the new exe, start it, and delete the old
-  one. The library is in the data folder, not beside the exe, so it stays.
+- **Updating:** the installed app updates itself from the notice on its pages (see "Updates"
+  below). For the single exe: close the app, download the new exe, start it, and delete the
+  old one. The library is in the data folder, not beside the exe, so it stays.
 - **Backups:** before an upgrade changes the format of `library.sqlite`, the app copies it to
   `backups\` in the data folder, named by time and old format version, and keeps the newest 3.
   To go back: close the app, copy a backup over `library.sqlite`, and start the older version.
-- **Removing the app:** delete the exe (or `pipx uninstall manual-assistant`). That
-  leaves the data folder, `%LOCALAPPDATA%\manual-assistant` on Windows; delete it to remove the
-  library too.
+- **Removing the app:** uninstall it from Windows' installed apps, or delete the single exe
+  (or `pipx uninstall manual-assistant`). That leaves the data folder,
+  `%LOCALAPPDATA%\manual-assistant` on Windows; delete it to remove the library too.
 
 ## The command line
 
@@ -83,8 +84,10 @@ index a document twice or show a stale status until the work finishes.
   not counted)
   ```
 
-- **The exe is Windows only and not code-signed**, so SmartScreen warns and Smart App Control
-  may block it. On macOS and Linux, use the developer route.
+- **The installer and the exe are Windows only and not code-signed**, so SmartScreen warns
+  and Smart App Control may block them. On macOS and Linux, use the developer route.
+- **Only the installed copy updates itself.** The single exe and a pipx install are told that
+  a newer version exists and where to get it.
 - Closing the console window stops the app at once. Nothing saved is lost: indexing resumes
   from its last saved batch, and a question in flight is simply not answered.
 
@@ -118,7 +121,8 @@ flowchart TD
 | `LLMClient` protocol and the Ollama client (standard library only) | [manual_assistant/client.py](../manual_assistant/client.py) |
 | The library: data folder, stored PDFs, settings, history, backups | [manual_assistant/library.py](../manual_assistant/library.py) |
 | The app (FastAPI, Jinja templates, vendored htmx and PDF.js) / command line | [manual_assistant/web/](../manual_assistant/web/) / [manual_assistant/\_\_main\_\_.py](../manual_assistant/__main__.py) |
-| The self-test / the Windows build | [manual_assistant/selftest.py](../manual_assistant/selftest.py) / [packaging/](../packaging/), [scripts/package.py](../scripts/package.py) |
+| The update check and the installer's download / the notice and the Update button | [manual_assistant/updates.py](../manual_assistant/updates.py) / [manual_assistant/web/update_page.py](../manual_assistant/web/update_page.py) |
+| The self-test / the Windows build and installer | [manual_assistant/selftest.py](../manual_assistant/selftest.py) / [packaging/](../packaging/), [scripts/package.py](../scripts/package.py) |
 
 ### The documents
 
@@ -268,13 +272,39 @@ by hand from the Actions tab). It has two jobs:
   failed) if st.com cannot be reached;
 - **windows**, on Python 3.14: the tests, `manual-assistant selftest` on a normal install, then
   `python scripts/package.py`, which builds the exe, runs the self-test inside the frozen build
-  (so a module left out of the bundle fails the job), and builds the wheel. The exe is kept as
-  a 7-day artifact; nothing is published.
+  (so a module left out of the bundle fails the job), and builds the installer and the wheel.
+  The installer and the exe are kept as 7-day artifacts; nothing is published.
 
 A tag such as `v0.2.0` runs the release workflow: on Windows it runs the tests, then
 `scripts/package.py`, which refuses a tag that does not match the version or a version with no
-CHANGELOG entry; a separate job then attaches the exe, the wheel and `SHA256SUMS.txt` to a
-GitHub release. See [CHANGELOG.md](../CHANGELOG.md).
+CHANGELOG entry; a separate job then attaches the installer, the exe, the wheel and
+`SHA256SUMS.txt` to a GitHub release. See [CHANGELOG.md](../CHANGELOG.md).
+
+### Updates
+
+The installer is built with [Inno Setup](https://jrsoftware.org/isinfo.php) from
+[packaging/manual-assistant.iss](../packaging/manual-assistant.iss). It is a build tool, not
+part of the app; the GitHub Windows image has it, and a local build needs
+`winget install JRSoftware.InnoSetup`. Its licence allows distributing the installers it makes.
+
+`manual-assistant serve` asks GitHub's releases API for the latest release once, on a thread,
+unless Settings has turned that off. A newer version puts a notice on every page. In a copy
+the installer installed (it has `unins000.exe` beside the exe), **Update now**:
+
+1. downloads `manual-assistant-Setup-VERSION.exe` from the release into a new folder of its
+   own in the user's temp folder, and keeps it only if its size and SHA-256 are the ones
+   GitHub lists for it;
+2. starts it with `/SILENT /SUPPRESSMSGBOXES /NORESTART /LOG=<data folder>\update.log`;
+3. stops the server, as Ctrl+C does, so the exe can be replaced. Setup closes whatever is
+   left of the app, replaces the exe and starts it again.
+
+A release must therefore always carry an installer with exactly that name: `package.py` fails
+without one, and a test ties the name in the `.iss` to the one the app looks for. Never change
+the `AppId` in the `.iss`: it is how a new installer finds the copy to replace.
+
+To try an update without a release, build an older-numbered copy whose `LATEST` and
+`DOWNLOADS` in `updates.py` point at a local server that serves the same JSON shape and a
+newer installer.
 
 ## Using it in an organisation
 

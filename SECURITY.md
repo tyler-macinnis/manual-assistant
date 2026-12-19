@@ -52,9 +52,16 @@ A valid citation is still not a correct reading, so check the cited page.
   `Cross-Origin-Resource-Policy: same-origin`, and `Cache-Control: no-store` on pages. There
   are no CORS headers, so another site cannot read a response.
 - Size limits: 500 MB per upload, 64 KB for any other POST.
-- **Outbound requests:** none, except to the Ollama address in Settings. The Ollama client
-  ignores proxy settings, the system's included, and refuses redirects.
-  `tests/test_web_outbound.py` checks this.
+- **Outbound requests:** to the Ollama address in Settings and, for updates, to GitHub;
+  nothing else. `tests/test_web_outbound.py` checks this.
+  - The Ollama client ignores proxy settings, the system's included, and refuses redirects.
+  - The update check is one GET of
+    `https://api.github.com/repos/tyler-macinnis/manual-assistant/releases/latest` when the app
+    starts, or when you press **Check for a new version now** in Settings. It carries the
+    app's version and nothing about the library. Settings turns the check at start off.
+  - **Update now** downloads the installer from this repository's release on `github.com`,
+    which redirects to GitHub's file host. See "Updates" below.
+  - These two requests use the system's proxy settings and follow redirects only to `https`.
 - **A remote Ollama address receives your document text**: the retrieved passages go to it with
   every question, and the documents' text when they are embedded. The default is
   `http://127.0.0.1:11434`, this computer.
@@ -72,22 +79,45 @@ Everything is in the data folder: `%LOCALAPPDATA%\manual-assistant` on Windows,
 on Linux, or the folder `MANUAL_ASSISTANT_DATA` or `--data` names.
 
 - `library.sqlite`: the documents' text in chunks, their vectors, the settings (models, Ollama
-  address, context size, page limit) and **every question and answer**, with the passages
-  cited, until you clear History.
+  address, context size, page limit, the update check) and **every question and answer**,
+  with the passages cited, until you clear History.
 - `pdfs/`: each PDF as added, named by its SHA-256.
 - `uploads/`: files being received from the browser; each is removed once read, and leftovers
   older than an hour are removed at the next start.
 - `backups/`: copies of `library.sqlite` from before the last 3 format upgrades. Each holds
   whatever the library held then, removed documents and cleared history included.
+- `update.log`: what the last update's installer did. The installer itself is downloaded to
+  a new folder of its own in your temp folder (`manual-assistant-update-...`), removed by a
+  later start.
 
 Nothing is encrypted; anyone who can read the folder can read your documents and questions.
 Removing a document deletes its PDF, chunks and vectors, but History keeps the answers that
-quote it. Removing the app leaves the folder; delete it to remove the library.
+quote it. Uninstalling the app leaves the folder; delete it to remove the library.
 
-## The Windows exe
+## The Windows installer and exe
 
-The exe is not code-signed. Each release lists the SHA-256 of
-its files in `SHA256SUMS.txt`; compare it with `Get-FileHash` before running the app. The
-release is built and published by GitHub Actions from the tagged commit: the build job runs
-the tests, builds the exe and runs its self-test with a read-only token, and only the separate
-publish job, which checks out and runs no repository code, may write to the release.
+Neither is code-signed. Each release lists the SHA-256 of its files in `SHA256SUMS.txt`;
+compare it with `Get-FileHash` before running one. The release is built and published by
+GitHub Actions from the tagged commit: the build job runs the tests, builds the exe, runs its
+self-test and builds the installer with a read-only token, and only the separate publish job,
+which checks out and runs no repository code, may write to the release.
+
+The installer runs as you, without admin rights. It puts the exe in
+`%LOCALAPPDATA%\Programs\Manual assistant`, adds a Start menu shortcut and an uninstall entry
+for your user, and does not touch the data folder.
+
+## Updates
+
+An installed copy replaces itself only when you press **Update now**.
+
+- GitHub's answer to the update check is untrusted. The app reads three things from it: a
+  version made of digits, and the size and SHA-256 that GitHub lists for the installer. It
+  builds the download address itself, inside this repository's releases.
+- The installer is downloaded over HTTPS and run only if its size and SHA-256 are the listed
+  ones; otherwise it is deleted and the page says so.
+- That check catches a damaged or swapped download. It does **not** tell you who built the
+  release: the installer is not signed, so whoever can publish a release in this repository
+  can ship code to every copy whose user presses **Update now**. A manual download has the
+  same limit.
+- The installer then runs without questions, as you, and starts the new version. What it did
+  is in `update.log` in the data folder. If it fails, the old version stays installed.

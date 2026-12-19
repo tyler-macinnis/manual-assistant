@@ -6,6 +6,7 @@
 {% block scripts %}<script type="module" src="/static/viewer.js"></script>{% endblock %}
 {% block icon %}{% endblock %}{# VIEWER_CSP allows no images #}
 {% block body_attrs %}{% endblock %}
+{% block update %}{% endblock %}{# its Update button is a form with the token #}
 {% block content %}
 <div id="viewer" hx-disable data-first="{{ c.page_start|int }}" data-last="{{ c.page_end|int }}">
   <h1>{{ c.citation }}</h1>

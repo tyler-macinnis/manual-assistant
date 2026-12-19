@@ -1,9 +1,12 @@
-"""Build the Windows exe, check it with the frozen self-test, and build the wheel, into dist/:
+"""Build the Windows exe, check it with the frozen self-test, and build its installer and the
+wheel, into dist/:
 
     pip install -e ".[dev,bundle]"
     python scripts/package.py
 
-dist/ then holds manual-assistant-VERSION.exe, the wheel and SHA256SUMS.txt.
+dist/ then holds manual-assistant-Setup-VERSION.exe (the installer), manual-assistant-VERSION.exe
+(the same app, to run without installing), the wheel and SHA256SUMS.txt. The installer needs
+Inno Setup 6 or newer: winget install JRSoftware.InnoSetup.
 The CI windows job, the release workflow and a local build all run this one script.
 """
 
@@ -23,10 +26,30 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # for this copy of manual_assistant
 
 from manual_assistant import __version__ as VERSION  # noqa: E402
+from manual_assistant.updates import SETUP  # noqa: E402
 
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
 EXE = BUILD / "bundle" / "manual-assistant.exe"
+
+
+def _iscc() -> str:
+    """The Inno Setup compiler: on PATH on the CI image, in Program Files after an install."""
+    folders = [
+        Path(os.environ[var]) / f"Inno Setup {n}"
+        for var in ("ProgramFiles(x86)", "ProgramFiles")
+        if var in os.environ
+        for n in (6, 7)
+    ]
+    found = shutil.which("iscc") or next(
+        (str(f / "ISCC.exe") for f in folders if (f / "ISCC.exe").is_file()), None
+    )
+    if not found:
+        sys.exit(
+            "Inno Setup builds the installer and was not found. "
+            "Install it: winget install JRSoftware.InnoSetup"
+        )
+    return found
 
 
 def _check() -> None:
@@ -71,6 +94,7 @@ def _sha256(path: Path) -> str:
 
 def main() -> None:
     _check()
+    iscc = _iscc()  # before the long build, so a missing compiler stops it at once
     start = time.monotonic()
     shutil.rmtree(BUILD, ignore_errors=True)  # never ship what an earlier build left behind
     subprocess.run(
@@ -87,6 +111,12 @@ def main() -> None:
 
     DIST.mkdir(exist_ok=True)
     app = Path(shutil.copyfile(EXE, DIST / f"manual-assistant-{VERSION}.exe"))
+    # A release without its installer would leave every installed copy unable to update.
+    script = ROOT / "packaging" / "manual-assistant.iss"
+    subprocess.run([iscc, f"/DAppVersion={VERSION}", "/Qp", script], check=True, cwd=ROOT)
+    setup = DIST / SETUP.format(version=VERSION)
+    if not setup.is_file():
+        sys.exit(f"Inno Setup did not write {setup.name}: the app looks for that name to update.")
     subprocess.run(
         [sys.executable, "-m", "pip", "wheel", ".", "--no-deps", "-w", str(DIST)],
         check=True,
@@ -94,11 +124,11 @@ def main() -> None:
     )
     wheel = DIST / f"manual_assistant-{VERSION}-py3-none-any.whl"
     # The binaries are not code-signed, so the checksums are how a download is checked.
-    sums = "".join(f"{_sha256(p)}  {p.name}\n" for p in (app, wheel))
+    sums = "".join(f"{_sha256(p)}  {p.name}\n" for p in (setup, app, wheel))
     (DIST / "SHA256SUMS.txt").write_bytes(sums.encode())
     print(
-        f"Built {app.name} ({app.stat().st_size / 1e6:.0f} MB) and {wheel.name} "
-        f"in {time.monotonic() - start:.0f} s."
+        f"Built {setup.name} and {app.name} ({app.stat().st_size / 1e6:.0f} MB each) and "
+        f"{wheel.name} in {time.monotonic() - start:.0f} s."
     )
 
 

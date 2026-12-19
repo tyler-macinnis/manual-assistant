@@ -92,6 +92,11 @@ def _parser() -> argparse.ArgumentParser:
     settings.add_argument("--ollama-url", metavar="URL")
     settings.add_argument("--context-tokens", type=int, metavar="N")
     settings.add_argument("--max-pages", type=int, metavar="N", help="pages read per PDF; 0 = all")
+    settings.add_argument(
+        "--update-check",
+        choices=("on", "off"),
+        help="whether the app asks GitHub for a newer version when it starts",
+    )
     serve = commands.add_parser("serve", help="the app in your browser, on this computer only")
     serve.add_argument("--no-browser", action="store_true", help="do not open a browser")
     commands.add_parser(
@@ -207,10 +212,12 @@ def _settings(lib: Library, args: argparse.Namespace) -> int:
         "ollama_url": args.ollama_url,
         "context_tokens": args.context_tokens,
         "max_pages": args.max_pages,
+        "update_check": args.update_check and args.update_check == "on",
     }
     if any(v is not None for v in changes.values()):
         lib.set_settings(**{k: "" if v == "none" else v for k, v in changes.items()})
-        _process(lib)  # a new embedding model needs vectors; a new page limit, a new reading
+        if any(v is not None for k, v in changes.items() if k != "update_check"):
+            _process(lib)  # a new embedding model needs vectors; a new page limit, a new reading
     s = lib.settings()
     say(f"Data folder: {lib.data}")
     say(f"Chat model: {s.chat_model or '(none)'}")
@@ -218,6 +225,7 @@ def _settings(lib: Library, args: argparse.Namespace) -> int:
     say(f"Ollama: {s.ollama_url}")
     say(f"Context: {s.context_tokens} tokens")
     say(f"Page limit: {f'{s.max_pages} pages' if s.max_pages else 'none'}")
+    say(f"Update check: {'on' if s.update_check else 'off'}")
     return 0
 
 

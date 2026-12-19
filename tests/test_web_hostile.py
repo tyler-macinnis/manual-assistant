@@ -10,6 +10,7 @@ from html.parser import HTMLParser
 
 import pytest
 
+from manual_assistant import updates
 from manual_assistant.client import OLLAMA_URL, AIError
 from manual_assistant.ingest import doc_name
 from manual_assistant.pdfgen import make_pdf
@@ -30,6 +31,7 @@ MARKERS = ("alert(1)", 'hx-get="/x"', "http://x")  # one of them is in every hos
 # {answer} its saved answer's id. The source viewer needs a citation, so a failed ask has none.
 SOURCE = "/source/{answer}/0"
 PAGES = ["/", "/?job={job}", "/ask/{job}", "/history", "/library", "/library/status", "/settings"]
+PAGES += ["/update"]  # the update notice's polled fragment
 TEST = "POST /settings/test"
 ESCAPED_ON = ("/?job={job}", "/ask/{job}", "/history", "/library", SOURCE)
 HTMX = {"src": "/static/htmx.min.js"}
@@ -45,6 +47,9 @@ QUESTION = "question " + HOSTILE
 CHAT, EMBED = "chat " + HOSTILE, "embed " + HOSTILE
 ERROR = "error " + HOSTILE
 REFUSED = "refused " + HOSTILE
+# The update notice words its own errors, but one can carry a system message.
+UPDATE = "update " + HOSTILE
+NEWER = updates.Release("9.9.9", updates.DOWNLOADS + "/v9.9.9/setup.exe", "0" * 64, 1)
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source"}
 
 
@@ -102,6 +107,9 @@ def visit(tmp_path, client: Hostile) -> tuple[dict, str]:
     """Each page's response, with hostile text placed everywhere it can come from; the token."""
     with make_app(tmp_path, client) as app:
         app.state.lib.set_settings(chat_model=CHAT, embed_model=EMBED)
+        # A newer version whose update failed: the notice, its error and its form on each page.
+        notice = app.state.updates
+        notice.release, notice.stage, notice.error = NEWER, "failed", UPDATE
         c = browser(app)
         c.post("/library/upload", files=[("files", (FILENAME, MANUAL, "application/pdf"))])
         app.state.indexer.wait()
@@ -136,17 +144,21 @@ def visit(tmp_path, client: Hostile) -> tuple[dict, str]:
 @pytest.mark.parametrize(
     ("fail", "placed"),
     [
-        (False, ["Ratings " + HOSTILE, CAUTION, ANSWER, QUESTION, CHAT, EMBED, REFUSED]),
-        (True, ["Ratings " + HOSTILE, CAUTION, ERROR, QUESTION, CHAT, EMBED, REFUSED]),
+        (False, ["Ratings " + HOSTILE, CAUTION, ANSWER, QUESTION, CHAT, EMBED, REFUSED, UPDATE]),
+        (True, ["Ratings " + HOSTILE, CAUTION, ERROR, QUESTION, CHAT, EMBED, REFUSED, UPDATE]),
     ],
     ids=["answered", "ollama-fails"],
 )
-def test_hostile_text_is_escaped_and_inert_on_every_page(tmp_path, fail, placed):
+def test_hostile_text_is_escaped_and_inert_on_every_page(tmp_path, monkeypatch, fail, placed):
+    monkeypatch.setattr(updates, "kind", lambda: "installed")  # so the notice has its form
     seen, token = visit(tmp_path, Hostile(fail))
     shown = ""
     for path, r in seen.items():
         assert r.status_code == 200, path
         viewer = path == SOURCE
+        # The notice is on every full page, with its Update form, and never on the viewer.
+        if path not in ("/ask/{job}", "/library/status"):
+            assert ('action="/update"' in r.text) is not viewer, path
         csp = core.VIEWER_CSP.format(host=BASE.removeprefix("http://")) if viewer else core.CSP
         assert r.headers["content-security-policy"] == csp, path
         page = Page(r.text)
@@ -185,7 +197,7 @@ def test_hostile_text_is_escaped_and_inert_on_every_page(tmp_path, fail, placed)
         assert SOURCE not in seen
     else:
         source = seen[SOURCE].text
-        assert token not in source
+        assert token not in source and UPDATE not in source and "9.9.9" not in source
         shown = "".join(text for text, _ in Page(source).texts)
         for text in ("Ratings " + HOSTILE, CAUTION, NAME):
             assert text in shown, text

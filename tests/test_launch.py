@@ -40,6 +40,12 @@ def test_double_click_that_ends_well_does_not_wait(monkeypatch):
     assert (code, prompts) == (0, [])
 
 
+def test_double_click_stopped_by_ctrl_c_does_not_wait(monkeypatch):
+    # Windows sends Ctrl+C to close the app when the installer updates it.
+    code, prompts, _ = _launch(monkeypatch, [], lambda: 130)
+    assert (code, prompts) == (130, [])
+
+
 def test_command_line_never_waits(monkeypatch):
     code, prompts, calls = _launch(monkeypatch, ["list"], lambda: 1)
     assert (code, prompts, calls) == (1, [], [["list"]])

@@ -54,8 +54,8 @@ jobs:
         run: python evals/run_evals.py keyword-check
 
   # The newest Python, on Windows, built the way the release builds it: the tests, then the exe
-  # with its frozen self-test, so a module missing from the bundle fails here. Nothing is
-  # published: the exe is a 7-day artifact.
+  # with its frozen self-test, so a module missing from the bundle fails here, then the
+  # installer. Nothing is published: the installer and the exe are 7-day artifacts.
   windows:
     runs-on: windows-latest
     steps:

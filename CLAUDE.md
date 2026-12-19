@@ -6,8 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A local question-answering app over technical PDFs. It answers only from the loaded
 documents, cites document and page, and declines when the documents do not cover the question.
-Models run through a local Ollama server. It ships as a Windows exe (a PyInstaller one-file
-build) and installs with pipx or uv. The README is for users and stays short (install, models, use, data,
+Models run through a local Ollama server. It ships as a Windows installer (Inno Setup) around a
+PyInstaller one-file exe, which is also published bare, and installs with pipx or uv. The
+installed copy updates itself from GitHub Releases. The README is for users and stays short (install, models, use, data,
 limits); `docs/DEVELOPMENT.md` holds how it works and the published eval numbers; `CHANGELOG.md` lists what each version changed and `SECURITY.md` the
 threat model.
 
@@ -31,9 +32,10 @@ manual-assistant ask "question"
 manual-assistant settings --max-pages N   # pages read per PDF; 0 = no limit (the default)
 python scripts/benchmark.py           # times 2,000 pages in a temp folder; no model server
 manual-assistant settings --chat-model qwen2.5:7b   # "none" unsets a model
+manual-assistant settings --update-check off        # no update check at start
 manual-assistant selftest             # the app from upload to cited answer, stand-in model
 manual-assistant --version
-python scripts/package.py             # Windows only: exe, frozen self-test, wheel, SHA256SUMS
+python scripts/package.py             # Windows only: exe, frozen self-test, installer (needs Inno Setup), wheel, SHA256SUMS
 # --data DIR (before the command) or MANUAL_ASSISTANT_DATA picks the data folder;
 # python -m manual_assistant works the same
 
@@ -84,9 +86,17 @@ Front ends call only `Library`: `manual_assistant/__main__.py` (command line) an
   `uploads/` under random names; status, remove, the PDF route), `settings_page.py` (model
   pickers with Test).
 - `viewer_page.py`: `GET /source/{answer_id}/{n}`, the source viewer for one citation.
+- `update_page.py`: `Updater` (what the update notice shows; the download thread behind
+  **Update now**), the polled notice at `GET /update`, `POST /update` and `POST /update/check`.
+  `_update.html` is included by `base.html` and left out of the viewer.
 - `templates/` (Jinja) and `static/`: `app.css`, the vendored `htmx.min.js` and the vendored
   PDF.js `pdf.min.mjs` and `pdf.worker.min.mjs`, whose version, source and SHA-256 are in
   `vendor.json`. `viewer.js` is our one JavaScript module; it runs only on the viewer page.
+
+`manual_assistant/updates.py` is the only code that talks to GitHub: `latest()` reads the
+newest release, `download()` saves its installer only if the size and SHA-256 match what GitHub
+lists, `install()` starts it silently, and `kind()` says whether this copy is "installed",
+"portable" (the bare exe) or "source".
 
 Also in the package: `selftest.py` (`manual-assistant selftest`: a table read in a spawned
 worker, then the app on a temporary folder with a built-in stand-in model, from upload to a
@@ -94,8 +104,9 @@ cited answer; it opens no data folder), and `pdfgen.py`, which builds small PDFs
 the self-test and the tests. `__init__.py` holds `__version__`.
 
 Packaging: `packaging/launch.py` is the exe's entry point (a double-click runs `serve`; on an
-error it waits for Enter), `packaging/manual-assistant.spec` the PyInstaller build, and
-`scripts/package.py` the one build script for CI, the release and a local build. Workflows:
+error it waits for Enter), `packaging/manual-assistant.spec` the PyInstaller build,
+`packaging/manual-assistant.iss` the Inno Setup installer around that exe (per user, no admin
+rights), and `scripts/package.py` the one build script for CI, the release and a local build. Workflows:
 `.github/workflows/ci.yml` (on pull requests and main, two jobs: `ubuntu` runs lint, the tests on
 Python 3.12 and the keyword-recall check on the pinned ST documents; `windows` runs the tests on
 3.14 and builds the exe as a release does) and
@@ -205,8 +216,21 @@ extra. Playwright is dev-only: it runs the browser test.
 `bind_local()` and has no host option. A page on any site can still send requests to it, so `Guard`
 refuses a Host that is not `127.0.0.1` or `localhost` and a POST whose Origin is not the app, and
 every POST carries the process's CSRF token (a hidden field, or the header htmx sends). The app
-makes no outbound request except to the Ollama address in Settings; `tests/test_web_outbound.py`
-checks it. Nothing the app starts listens beyond 127.0.0.1.
+makes no outbound request except to the Ollama address in Settings and, from `updates.py` alone,
+to GitHub for the update check and the installer; `tests/test_web_outbound.py` checks it.
+Nothing the app starts listens beyond 127.0.0.1.
+
+**An update runs only a verified installer, and only when asked.** `serve()` starts the one
+check (never `create_app()`, so tests and the self-test ask nothing); a failed check says
+nothing. GitHub's answer is untrusted: only a version of digits, a SHA-256 and a size are read
+from it, and the download address is built in `updates.py`. `download()` deletes a file whose
+size or SHA-256 differs, and nothing else may start an installer. The release must carry
+`manual-assistant-Setup-VERSION.exe`: `SETUP` in `updates.py`, `OutputBaseFilename` in the `.iss`
+and `package.py` agree on the name, and a test checks it. The `AppId` in the `.iss` never
+changes. The installer is started with `PYINSTALLER_RESET_ENVIRONMENT=1`, or the new exe would
+run from the old one's unpack folder. After it starts, the app must exit by itself (the Update
+path returns 0, and `launch.py` never waits for Enter after Ctrl+C): a window left open holds
+the exe that Setup has to replace.
 
 ## Conventions
 
