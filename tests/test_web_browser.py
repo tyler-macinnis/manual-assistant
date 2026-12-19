@@ -6,8 +6,9 @@ import os
 
 import pytest
 
+from manual_assistant.pdfgen import make_pdf, ruled_table
+
 from .fakes import FakeClient
-from .pdfgen import make_pdf, ruled_table
 from .web import add_doc, live, make_app
 
 try:

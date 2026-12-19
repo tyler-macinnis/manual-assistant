@@ -20,10 +20,10 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))  # for tests/pdfgen, and this copy of manual_assistant
+sys.path.insert(0, str(ROOT))  # for this copy of manual_assistant
 
 from manual_assistant.library import Library  # noqa: E402
-from tests.pdfgen import make_pdf  # noqa: E402
+from manual_assistant.pdfgen import make_pdf  # noqa: E402
 
 MODEL = "bench-embed"
 PAGES = (1750, 206, 45)  # a reference manual, DS8626 and ES0182

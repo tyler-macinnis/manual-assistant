@@ -6,10 +6,10 @@ import threading
 import time
 
 from manual_assistant import library
+from manual_assistant.pdfgen import make_pdf
 from manual_assistant.web import core
 
 from .fakes import FakeClient
-from .pdfgen import make_pdf
 from .test_library import SECTIONS
 from .web import add_doc, browser, make_app
 

@@ -7,6 +7,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
+from . import __version__
 from .answer import excerpt
 from .client import LLMClient
 from .index import TOP_K
@@ -60,6 +61,7 @@ def _passages(chunks: list[Chunk], text: str) -> None:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="manual-assistant", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
         "--data",
         metavar="DIR",
@@ -92,6 +94,11 @@ def _parser() -> argparse.ArgumentParser:
     settings.add_argument("--max-pages", type=int, metavar="N", help="pages read per PDF; 0 = all")
     serve = commands.add_parser("serve", help="the app in your browser, on this computer only")
     serve.add_argument("--no-browser", action="store_true", help="do not open a browser")
+    commands.add_parser(
+        "selftest",
+        help="check this install works, with a built-in stand-in for the model; "
+        "touches no data folder",
+    )
     return parser
 
 
@@ -99,6 +106,10 @@ def main(argv: list[str] | None = None, client: LLMClient | None = None) -> int:
     args = _parser().parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")  # a console that cannot print "·"
+    if args.command == "selftest":  # before any Library: it must not open a data folder
+        from . import selftest
+
+        return selftest.run()
     if args.command == "serve":
         from . import web  # here, so the other commands load no web code
 

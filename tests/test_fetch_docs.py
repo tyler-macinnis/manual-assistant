@@ -3,7 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 
-from .pdfgen import make_pdf
+from manual_assistant.pdfgen import make_pdf
 
 spec = importlib.util.spec_from_file_location(
     "fetch_docs", Path(__file__).parent.parent / "scripts" / "fetch_docs.py"

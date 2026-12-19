@@ -5,9 +5,9 @@ import re
 from html.parser import HTMLParser
 
 from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, OLLAMA_URL
+from manual_assistant.pdfgen import make_pdf
 
 from .fakes import FakeClient
-from .pdfgen import make_pdf
 from .web import add_doc, browser, make_app
 
 VOLTS = make_pdf([["1 Ratings", "The widget runs at up to 12 volts."]], outline=[("1 Ratings", 0)])

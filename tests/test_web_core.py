@@ -15,11 +15,11 @@ from jinja2 import StrictUndefined
 
 from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, OLLAMA_URL
 from manual_assistant.library import LibraryError
+from manual_assistant.pdfgen import make_pdf
 from manual_assistant.web import bind_local, close, core, create_app
 from manual_assistant.web.core import setup_state, templates
 
 from .fakes import FakeClient
-from .pdfgen import make_pdf
 from .test_library import SECTIONS
 from .web import add_doc, browser, make_app
 

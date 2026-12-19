@@ -6,9 +6,9 @@ import urllib.error
 import urllib.request
 
 from manual_assistant.client import OLLAMA_URL
+from manual_assistant.pdfgen import make_pdf
 from manual_assistant.web import close, create_app
 
-from .pdfgen import make_pdf
 from .web import browser
 
 VOLTS = make_pdf([["1 Ratings", "The widget runs at up to 12 volts."]], outline=[("1 Ratings", 0)])

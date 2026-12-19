@@ -7,11 +7,12 @@ import sys
 
 import pytest
 
+from manual_assistant import __version__
 from manual_assistant.__main__ import main
 from manual_assistant.library import Library
+from manual_assistant.pdfgen import make_pdf
 
 from .fakes import FakeClient
-from .pdfgen import make_pdf
 
 VOLTS = make_pdf([["1 Ratings", "The widget runs at up to 12 volts."]], outline=[("1 Ratings", 0)])
 CITATION = "[widget_manual p. 1 · Ratings]"
@@ -221,10 +222,11 @@ def server(monkeypatch):
     return seen
 
 
-def test_cli_serve_prints_and_opens_its_address(server, capsys):
+def test_cli_serve_prints_and_opens_its_address(server, capsys, tmp_path):
     code, out = run(capsys, "serve")
     url = f"http://127.0.0.1:{server['port']}"
-    assert code == 0 and f"Manual assistant: {url}" in out and "Ctrl+C stops it." in out
+    assert code == 0 and f"Manual assistant {__version__}: {url}" in out
+    assert f"Data folder: {tmp_path / 'data'}." in out and "(or Ctrl+C) stops it." in out
     assert server["opened"] == [url]
     config = server["config"]
     assert (config.host, config.port) == ("127.0.0.1", server["port"])

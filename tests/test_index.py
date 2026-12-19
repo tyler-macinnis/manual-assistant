@@ -20,9 +20,9 @@ from manual_assistant.index import (
     prefixes,
 )
 from manual_assistant.ingest import Chunk
+from manual_assistant.pdfgen import make_pdf
 
 from .fakes import FakeClient
-from .pdfgen import make_pdf
 from .test_chunk_reference import REFERENCE
 
 

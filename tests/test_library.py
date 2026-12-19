@@ -22,9 +22,9 @@ from manual_assistant.library import (
     default_data_dir,
     migrate,
 )
+from manual_assistant.pdfgen import make_pdf
 
 from .fakes import FakeClient
-from .pdfgen import make_pdf
 from .test_chunk_reference import WORDS
 
 VOLTS = make_pdf(
