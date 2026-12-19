@@ -13,7 +13,7 @@ from manual_assistant import library
 from manual_assistant.answer import NOT_FOUND, excerpt
 from manual_assistant.client import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, OllamaClient
 from manual_assistant.index import Cache
-from manual_assistant.ingest import read_pdf
+from manual_assistant.ingest import Chunk, read_pdf
 from manual_assistant.library import (
     Library,
     LibraryError,
@@ -224,6 +224,21 @@ def test_history_after_document_removed(tmp_path):
     assert excerpt(old.citations[0], old.answer) == excerpt(asked.citations[0], asked.answer)
     again.clear_history()
     assert again.history() == []
+
+
+def test_answer_by_id(tmp_path):
+    lib = open_library(tmp_path, FakeClient([reply(["widget:0"])]))
+    lib.add(VOLTS, "widget.pdf")
+    lib.process()
+    asked = lib.ask("How many volts?")
+    lib.close()
+
+    again = Library(tmp_path, FakeClient())
+    found = again.answer(asked.id)
+    assert found == asked and isinstance(found.citations[0], Chunk)
+    assert again.answer(asked.id + 1) is None
+    again.clear_history()
+    assert again.answer(asked.id) is None
 
 
 def test_rechunks_when_chunker_version_changes(tmp_path, monkeypatch):

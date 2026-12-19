@@ -81,8 +81,10 @@ Front ends call only `Library`: `manual_assistant/__main__.py` (command line) an
   `uploads/` under random names); `setup_state()` for the first-run panel.
 - `ask_page.py` (Ask, polled job stages, History), `library_page.py` (upload, status, remove,
   the PDF route), `settings_page.py` (model pickers with Test).
-- `templates/` (Jinja) and `static/`: `app.css` and the vendored `htmx.min.js`, whose version,
-  source and SHA-256 are in `vendor.json`. There is no JavaScript of our own.
+- `viewer_page.py`: `GET /source/{answer_id}/{n}`, the source viewer for one citation.
+- `templates/` (Jinja) and `static/`: `app.css`, the vendored `htmx.min.js` and the vendored
+  PDF.js `pdf.min.mjs` and `pdf.worker.min.mjs`, whose version, source and SHA-256 are in
+  `vendor.json`. `viewer.js` is our one JavaScript module; it runs only on the viewer page.
 
 The evals still use `Cache` and `build_index` on `data/index.sqlite`, a separate cache that
 the library does not import.
@@ -90,7 +92,8 @@ the library does not import.
 Tests never touch Ollama: `tests/fakes.py` is a deterministic `LLMClient`, and
 `tests/pdfgen.py` builds small PDFs in memory. `tests/conftest.py` points every test at a
 temporary data folder and blocks network calls. `tests/web.py` runs the app on such a folder
-with that fake, through FastAPI's `TestClient`.
+with that fake, through FastAPI's `TestClient`. `tests/test_web_browser.py` runs the viewer in
+Playwright's Chromium (`python -m playwright install chromium`; CI sets `REQUIRE_BROWSER=1`).
 
 ## Rules that span files
 
@@ -112,7 +115,15 @@ covers every new path: streaming, partial output and API responses carry model t
   control characters such as terminal escapes.
 - On every new surface (a new page, a JSON API, an MCP tool): escape it for that surface, as
   autoescape and `hx-disable` do for the pages, and give the surface a test like
-  `tests/test_web_hostile.py` that feeds it hostile text.
+  `tests/test_web_hostile.py` that feeds it hostile text. The viewer page is in that file.
+
+**The source viewer is kept apart.** It runs under `VIEWER_CSP` (sandbox `allow-scripts
+allow-same-origin`, `connect-src` only `/pdf`, `form-action 'none'`), with no CSRF token and no
+htmx on the page. Every `/static/` response carries `STATIC_CSP` (`default-src 'none'`), so the
+PDF.js worker, which parses untrusted PDFs, can fetch nothing. No eval, and no annotation layer,
+so PDF scripting never runs. `.mjs` is served as `text/javascript`. Upgrading PDF.js means
+re-checking the archive integrity, the file hashes, the eval greps in `tests/test_web_core.py`,
+the text-span count guard in `viewer.js` and the browser test.
 
 **The published eval numbers are a dated snapshot.** They were measured on 2026-12-11 with
 the models named beside them. The app does not recommend a model: the user picks one in
@@ -156,7 +167,7 @@ The chunk reference test pins `tables=False`, and the table-free PDFs are checke
 pdfminer.six floor of 20251107. A new dependency is allowed when its pull request says why it is needed and
 its license permits MIT distribution. Vendored JavaScript counts, and the app serves it itself,
 never from a CDN. Anything heavy (an ML runtime, or a system binary such as Tesseract) is an
-optional extra.
+optional extra. Playwright is dev-only: it runs the browser test.
 
 **Localhost only.** Every server the app starts binds to `127.0.0.1`: `serve` takes its socket
 from `bind_local()` and has no host option. A page on any site can still send requests to it,

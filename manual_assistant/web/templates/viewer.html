@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{# A citation's page. No htmx and no CSRF token here: this page runs PDF.js on an untrusted
+   PDF. viewer.js reads the passage and the PDF's address from what is shown; the data
+   attributes hold only page numbers. #}
+{% block title %}Source - Manual assistant{% endblock %}
+{% block scripts %}<script type="module" src="/static/viewer.js"></script>{% endblock %}
+{% block body_attrs %}{% endblock %}
+{% block content %}
+<div id="viewer" hx-disable data-first="{{ c.page_start|int }}" data-last="{{ c.page_end|int }}">
+  <h1>{{ c.citation }}</h1>
+  <pre class="excerpt" id="passage">{{ passage }}</pre>
+  <p id="status" role="status">Loading page {{ c.page_start|int }}.</p>
+  {% set pdf = "/pdf?name=" ~ c.doc|urlencode ~ "#page=" ~ c.page_start|int %}
+  <p><a id="plain" href="{{ pdf }}">Open in the browser's viewer</a></p>
+  <section id="page" aria-label="The cited page"></section>
+</div>
+{% endblock %}

@@ -30,7 +30,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
+      # The source viewer's browser test; Playwright comes from the dev extra.
+      - run: python -m playwright install --with-deps --only-shell chromium
       - run: pytest
+        env:
+          REQUIRE_BROWSER: "1"  # a missing browser fails the build instead of skipping
 
   # Downloads the pinned ST documents (never committed) and verifies their hashes.
   st-docs:

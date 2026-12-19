@@ -202,6 +202,7 @@ def test_security_headers_on_every_kind_of_response(app):
         "page": c.get("/test/page"),
         "fragment": c.get("/test/fragment"),
         "static": c.get("/static/app.css"),
+        "static 404": c.get("/static/nothing.js"),
         "400": c.get("/test/page", headers={"Host": "evil.example"}),
         "403": no_token.post("/test/post"),
         "404": c.get("/nothing"),
@@ -210,12 +211,16 @@ def test_security_headers_on_every_kind_of_response(app):
             app, base_url=BASE, raise_server_exceptions=False, headers={"Origin": BASE}
         ).get("/test/crash"),
     }
-    assert [r.status_code for r in responses.values()] == [200, 200, 200, 400, 403, 404, 405, 500]
+    codes = [200, 200, 200, 404, 400, 403, 404, 405, 500]
+    assert [r.status_code for r in responses.values()] == codes
     assert core.CSP == CSP
     for kind, r in responses.items():
-        for name, value in HEADERS.items():
+        static = kind.startswith("static")
+        # A static file run as a worker or opened as a page may load nothing.
+        expected = HEADERS | ({"content-security-policy": "default-src 'none'"} if static else {})
+        for name, value in expected.items():
             assert r.headers.get(name) == value, (kind, name)
-        assert (r.headers.get("cache-control") == "no-store") == (kind != "static"), kind
+        assert (r.headers.get("cache-control") == "no-store") == (not static), kind
 
 
 def test_a_route_may_set_its_own_policy(app):

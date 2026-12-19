@@ -1,3 +1,4 @@
 *.bat text eol=crlf
 # Vendored files are hashed in vendor.json: keep their bytes exactly as fetched.
 *.min.js -text
+*.min.mjs -text

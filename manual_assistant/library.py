@@ -206,6 +206,13 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def _saved_answer(id_: int, result: str) -> Answer:
+    saved = json.loads(result)
+    saved["citations"] = [Chunk(**c) for c in saved["citations"]]
+    saved["retrieved"] = [Chunk(**c) for c in saved["retrieved"]]
+    return Answer(**{**saved, "id": id_})
+
+
 class Library:
     """One data folder. One object may serve several threads, but only one at a time: the web
     app keeps three on the same folder (requests, the indexer, asking), each behind its own
@@ -508,13 +515,15 @@ class Library:
 
     def history(self) -> list[Answer]:
         """Every saved answer, newest first, with its chunks in full."""
-        answers = []
-        for id_, result in self.db.execute("SELECT id, result FROM history ORDER BY id DESC"):
-            saved = json.loads(result)
-            saved["citations"] = [Chunk(**c) for c in saved["citations"]]
-            saved["retrieved"] = [Chunk(**c) for c in saved["retrieved"]]
-            answers.append(Answer(**{**saved, "id": id_}))
-        return answers
+        rows = self.db.execute("SELECT id, result FROM history ORDER BY id DESC")
+        return [_saved_answer(id_, result) for id_, result in rows]
+
+    def answer(self, answer_id: int) -> Answer | None:
+        """One saved answer, or None once it has left the history."""
+        row = self.db.execute(
+            "SELECT id, result FROM history WHERE id = ?", (answer_id,)
+        ).fetchone()
+        return _saved_answer(*row) if row else None
 
     def pdf_path(self, name: str) -> Path:
         """The stored PDF of a document, looked up by name: never a path built from input."""

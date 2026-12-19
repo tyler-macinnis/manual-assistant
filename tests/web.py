@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from uvicorn import Config, Server
 
-from manual_assistant.web import close, create_app
+from manual_assistant.web import bind_local, close, create_app
 
 from .fakes import FakeClient
 
@@ -52,3 +54,23 @@ def ask(c: TestClient, question: str, timeout: float = 10) -> str:
             return html
         time.sleep(0.02)
     raise TimeoutError(f"The answer to {question!r} did not arrive in {timeout} s.")
+
+
+@contextmanager
+def live(app: FastAPI) -> Iterator[str]:
+    """The app served by uvicorn on a free 127.0.0.1 port, for a real browser; its base URL."""
+    sock = bind_local(0, 1)  # port 0: the system picks a free one
+    server = Server(Config(app, log_level="warning"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not server.started:
+            if not thread.is_alive() or time.monotonic() > deadline:
+                raise RuntimeError("The test server did not start; see the log above.")
+            time.sleep(0.02)
+        yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+    finally:
+        server.should_exit = True
+        thread.join(10)
+        sock.close()

@@ -110,9 +110,14 @@ def test_stages_then_answer(tmp_path):
         assert ANSWER in html
         assert '<article class="answer" hx-disable>' in html
         assert 'role="note"' in html and "Caution: the case gets hot." in html
-        link = re.search(r'<a href="/pdf\?name=m#page=1"[^>]*>', html).group()
-        assert 'target="_blank"' in link and 'rel="noopener"' in link
-        assert "(opens in a new tab)" in html
+        answer_id = app.state.jobs[job].answer.id
+        source = re.search(rf'<a href="/source/{answer_id}/0"[^>]*>([^<]*)', html)
+        assert source.group(1) == "m p. 1 · Ratings"
+        pdf = re.search(r'<a href="/pdf\?name=m#page=1"[^>]*>([^<]*)', html)
+        assert pdf.group(1) == "Open in the browser's viewer"
+        for link in (source.group(), pdf.group()):
+            assert 'target="_blank"' in link and 'rel="noopener"' in link
+        assert html.count("(opens in a new tab)") == 2
         shown = excerpt(chunk, ANSWER)
         assert shown != chunk.text  # the lines that match the answer, not the whole chunk
         assert f'<pre class="excerpt">{shown}</pre>' in html
@@ -289,6 +294,8 @@ def test_history(tmp_path):
         order = [html.index(q) for q in ("third?", "second?", "first?")]
         assert order == sorted(order)
         assert 'href="/pdf?name=m#page=1"' in html
+        ids = [a.id for a in app.state.lib.history()]
+        assert all(f'href="/source/{i}/0"' in html for i in ids) and len(ids) == 3
         form = re.search(r'<form method="post" action="/history/clear">.*?</form>', html, re.DOTALL)
         assert 'name="csrf_token"' in form.group()
         assert '<details class="confirm">' in html
@@ -296,7 +303,7 @@ def test_history(tmp_path):
         app.state.indexer.remove("m")
         app.state.indexer.wait()
         html = c.get("/history").text
-        assert "second answer" in html and "/pdf?name=" not in html
+        assert "second answer" in html and "/pdf?name=" not in html and "/source/" not in html
         assert "(no longer in the library)" in html
 
         r = c.post("/history/clear", follow_redirects=False)

@@ -8,5 +8,25 @@
     "archive_integrity": "sha512-Thx/WtpeOQqSrqBCw/A1cwGJGg4UrVa3+sW0GmrM3p4gJgO89ecH4qtbnyzDDWFvBTqjnIMCgELTNt636dtamA==",
     "sha256": "d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717",
     "license": "0BSD"
+  },
+  {
+    "name": "pdfjs-dist",
+    "version": "6.5.438",
+    "file": "pdf.min.mjs",
+    "url": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz",
+    "path_in_archive": "package/build/pdf.min.mjs",
+    "archive_integrity": "sha512-vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA==",
+    "sha256": "3a88402882cfa3e7e72c2c9b5149f52f0f88baf1c5b62aa11a41abdbc2072440",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "pdfjs-dist",
+    "version": "6.5.438",
+    "file": "pdf.worker.min.mjs",
+    "url": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz",
+    "path_in_archive": "package/build/pdf.worker.min.mjs",
+    "archive_integrity": "sha512-vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA==",
+    "sha256": "1e64c8240e54735ec5913b37acd5134747799cb8c6bb3777c70adbc01232d2aa",
+    "license": "Apache-2.0"
   }
 ]
