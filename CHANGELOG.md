@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1 - 2026-12-18
+
+- Ctrl+C stops the app with one line, "Manual assistant stopped.", where it used to print a
+  Python traceback. When a document is being indexed it first says that it is waiting for it,
+  for up to 10 seconds, and that indexing continues at the next start.
+- Ctrl+C during a command such as `add` prints "Stopped." and no traceback, and the processes
+  that read tables no longer print one each.
+
 ## 0.3.0 - 2026-12-18
 
 - Windows: the app is one file, `manual-assistant-0.3.0.exe`, in place of the zip. Download it

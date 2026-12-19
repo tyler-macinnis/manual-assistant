@@ -238,6 +238,25 @@ def test_cli_serve_no_browser(server, capsys):
     assert server["opened"] == []
 
 
+def test_cli_serve_stops_on_ctrl_c_with_one_line(server, capsys, monkeypatch):
+    def interrupted(self, sockets=None):
+        raise KeyboardInterrupt  # what uvicorn does once Ctrl+C has shut it down
+
+    monkeypatch.setattr("uvicorn.Server.run", interrupted)
+    code, out = run(capsys, "serve", "--no-browser")
+    assert code == 0 and out.endswith("Manual assistant stopped.\n")
+    assert "Traceback" not in out
+
+
+def test_cli_ctrl_c_stops_a_command_without_a_traceback(pdf, capsys, monkeypatch):
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Library, "add", interrupted)
+    code, out = run(capsys, "add", str(pdf))
+    assert code == 130 and out == "\nStopped.\n"
+
+
 def test_cli_serve_refuses_a_newer_data_folder(tmp_path, server, capsys):
     folder = tmp_path / "newer"
     Library(folder).close()
