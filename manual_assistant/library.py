@@ -44,6 +44,8 @@ from .ingest import Chunk, Document, NoTextLayer, doc_name, read_pdf
 Progress = Callable[[str, str, int, int], None]  # (document, "reading" | "embedding", done, total)
 
 ADD_AGAIN = "Add the file again: manual-assistant add FILE.pdf"
+EMPTY = "The library is empty. Add a PDF: manual-assistant add FILE.pdf"
+WORKING = ("queued", "reading", "embedding")  # statuses of a document not yet searchable
 ORPHAN_AGE = 3600.0  # seconds: older than any add() still reading its file
 MAX_PAGE_LIMIT = 1_000_000  # no PDF is longer; a huge limit overflowed SQLite's integers
 GENERATION = "vector_generation"  # settings key: counts deletions of chunk_vectors
@@ -107,9 +109,32 @@ def _vector_batches(db: sqlite3.Connection) -> None:
         db.execute("DELETE FROM vectors")
 
 
+def _drop_misplaced_vectors(db: sqlite3.Connection) -> None:
+    """Before 0.5.1 two processes embedding one file could leave batches that do not run on
+    from chunk 0 without a gap, some of them on the wrong chunks. Such a set is deleted and
+    embedded again by the next process()."""
+    ends: dict[tuple, int] = {}  # (sha, version, model) -> where its batches reach; -1: broken
+    for sha, version, model, start, count in db.execute(
+        "SELECT sha, version, model, start, count FROM chunk_vectors "
+        "ORDER BY sha, version, model, start"
+    ).fetchall():
+        end = ends.get((sha, version, model), 0)
+        ends[sha, version, model] = end + count if start == end else -1
+    for (sha, version, model), end in ends.items():
+        if end < 0:
+            db.execute(
+                "DELETE FROM chunk_vectors WHERE sha = ? AND version = ? AND model = ?",
+                (sha, version, model),
+            )
+
+
 # Step i takes the schema from version i to i + 1. Append steps; never edit an old one.
 # Steps use execute(), not executescript(), which commits and would end migrate()'s transaction.
-MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_create_tables, _vector_batches]
+MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
+    _create_tables,
+    _vector_batches,
+    _drop_misplaced_vectors,
+]
 
 
 def migrate(
@@ -521,13 +546,9 @@ class Library:
         )  # fmt: skip
         if not found.chunks:
             pending = self.db.execute(
-                "SELECT 1 FROM documents WHERE status IN ('queued', 'reading', 'embedding')"
+                "SELECT 1 FROM documents WHERE status IN (?, ?, ?)", WORKING
             ).fetchone()
-            result.message = (
-                INDEXING
-                if pending
-                else "The library is empty. Add a PDF: manual-assistant add FILE.pdf"
-            )
+            result.message = INDEXING if pending else EMPTY
             return result
 
         reason = ""
@@ -565,10 +586,17 @@ class Library:
         result.id = row.lastrowid or 0
         return result
 
-    def history(self) -> list[Answer]:
-        """Every saved answer, newest first, with its chunks in full."""
-        rows = self.db.execute("SELECT id, result FROM history ORDER BY id DESC")
+    def history(self, limit: int | None = None) -> list[Answer]:
+        """The saved answers, newest first, with their chunks in full: all, or the newest
+        `limit`. Only those are read, since every answer keeps its excerpts."""
+        rows = self.db.execute(
+            "SELECT id, result FROM history ORDER BY id DESC LIMIT ?",
+            (-1 if limit is None else limit,),  # -1: no limit
+        )
         return [_saved_answer(id_, result) for id_, result in rows]
+
+    def history_count(self) -> int:
+        return self.db.execute("SELECT count(*) FROM history").fetchone()[0]
 
     def answer(self, answer_id: int) -> Answer | None:
         """One saved answer, or None once it has left the history."""
@@ -663,17 +691,11 @@ class Library:
 
     def models(self) -> Models:
         """The models each picker offers, by what the server reports they can do."""
-        client = self._client()
         try:
-            names = client.list_models()
+            reported = self._client().capabilities()  # one request for every model
         except AIError as exc:
             return Models([], [], str(exc))
-        reported = {}
-        for name in names:
-            try:
-                reported[name] = client.capabilities(name)
-            except AIError:
-                reported[name] = None
+        names = list(reported)
         return Models(
             [n for n in names if reported[n] is None or "completion" in reported[n]],
             [n for n in names if reported[n] is None or "embedding" in reported[n]],
@@ -801,8 +823,7 @@ class Library:
         names = [
             name
             for (name,) in self.db.execute(
-                "SELECT name FROM documents WHERE status IN ('queued', 'reading', 'embedding') "
-                "ORDER BY name"
+                "SELECT name FROM documents WHERE status IN (?, ?, ?) ORDER BY name", WORKING
             )
         ]
         if names:
@@ -823,12 +844,26 @@ class Library:
             "SELECT chunks FROM docs WHERE sha = ? AND version = ?", (sha, version)
         ).fetchone()
         chunks = json.loads(row[0]) if row else []
-        # Batches are saved in order, so the saved ones are the first `done` chunks.
-        (done,) = self.db.execute(
-            "SELECT coalesce(sum(count), 0) FROM chunk_vectors "
-            "WHERE sha = ? AND version = ? AND model = ?",
+        # Resume where the batches saved from chunk 0 stop. Another process re-reading this file
+        # can delete them while this one saves later ones; resuming after such a gap would put
+        # vectors on the wrong chunks, so what lies past it is embedded again.
+        done = 0
+        for start, count in self.db.execute(
+            "SELECT start, count FROM chunk_vectors WHERE sha = ? AND version = ? AND model = ? "
+            "ORDER BY start",
             (sha, version, key),
-        ).fetchone()
+        ).fetchall():
+            if start != done:
+                break
+            done += count
+        with self.db:
+            past_gap = self.db.execute(
+                "DELETE FROM chunk_vectors WHERE sha = ? AND version = ? AND model = ? "
+                "AND start >= ?",
+                (sha, version, key, done),
+            ).rowcount
+            if past_gap:
+                self._stale()
         prefix = prefixes(model)[1]
         client = self._client()
         for start in range(done, len(chunks), EMBED_BATCH):
@@ -887,6 +922,9 @@ class Library:
     def _drop(self, sha: str) -> None:
         self.db.execute("DELETE FROM docs WHERE sha = ?", (sha,))
         self.db.execute("DELETE FROM chunk_vectors WHERE sha = ?", (sha,))
+        self._stale()
+
+    def _stale(self) -> None:
         # Vectors rebuilt under the same name, sha and pages leave every other key as it was,
         # so this is what tells another Library its matrix is stale.
         self.db.execute(

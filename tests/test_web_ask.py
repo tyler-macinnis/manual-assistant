@@ -6,6 +6,7 @@ import re
 import threading
 import time
 
+from manual_assistant import library
 from manual_assistant.__main__ import main
 from manual_assistant.answer import excerpt
 from manual_assistant.pdfgen import make_pdf
@@ -317,11 +318,20 @@ def test_history_shows_the_newest_200(tmp_path, monkeypatch):
         ready(app)
         c = browser(app)
         ask(c, "How many volts?")
-        saved = app.state.lib.history()
-        monkeypatch.setattr(app.state.lib, "history", lambda: saved * 201)
+        db = app.state.lib.db
+        with db:  # 200 more copies of that answer
+            db.executemany(
+                "INSERT INTO history (asked_at, question, result) "
+                "SELECT asked_at, question, result FROM history WHERE id = 1",
+                [()] * 200,
+            )
+        read = []
+        real = library._saved_answer
+        monkeypatch.setattr(library, "_saved_answer", lambda *a: read.append(a) or real(*a))
         html = c.get("/history").text
     assert html.count('<article class="answer"') == 200
     assert "newest 200 of 201" in html
+    assert len(read) == 200 and read[0][0] == 201  # the oldest is never even parsed
 
 
 def test_untrusted_text_is_escaped_inside_hx_disable(tmp_path):

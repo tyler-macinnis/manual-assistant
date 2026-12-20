@@ -39,9 +39,9 @@ class FakeClient:
         self._check()
         return list(self.models)
 
-    def capabilities(self, model: str) -> list[str] | None:
+    def capabilities(self) -> dict[str, list[str] | None]:
         self._check()
-        return self.models.get(model)
+        return dict(self.models)
 
     def embed(self, model: str, texts: list[str]) -> list[list[float]]:
         """A bag of words hashed into DIM buckets: texts sharing words are close."""

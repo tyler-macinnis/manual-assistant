@@ -38,8 +38,8 @@ class _StandIn:
     def list_models(self) -> list[str]:
         return [CHAT, EMBED]
 
-    def capabilities(self, model: str) -> list[str]:
-        return ["completion"] if model == CHAT else ["embedding"]
+    def capabilities(self) -> dict[str, list[str]]:
+        return {CHAT: ["completion"], EMBED: ["embedding"]}
 
     def embed(self, model: str, texts: list[str]) -> list[list[float]]:
         vectors = []

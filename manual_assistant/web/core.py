@@ -25,7 +25,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .. import __version__, updates
 from ..client import CONTEXT_TOKENS
 from ..ingest import doc_name
-from ..library import Library
+from ..library import Library, Models
 
 HERE = Path(__file__).parent
 UPLOAD_LIMIT = 500 * 1024 * 1024  # bytes per upload request, so per PDF too
@@ -341,9 +341,10 @@ class Setup:
     gone: list[str] = field(default_factory=list)  # chosen models the server does not offer
 
 
-def setup_state(lib: Library) -> Setup:
-    """What the first-run panel says: llama.cpp down, no models, or a model not chosen."""
-    found, settings = lib.models(), lib.settings()
+def setup_state(lib: Library, found: Models | None = None) -> Setup:
+    """What the first-run panel says: llama.cpp down, no models, or a model not chosen.
+    found: lib.models() when the caller already has it, so llama.cpp is asked once."""
+    found, settings = found or lib.models(), lib.settings()
     if found.error:
         return Setup("down", settings.server_url, found.error)
     installed = list(dict.fromkeys(found.chat + found.embed))

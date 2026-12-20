@@ -7,6 +7,7 @@ import sqlite3
 from collections import Counter
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from manual_assistant import library
@@ -17,8 +18,8 @@ from manual_assistant.client import (
     SERVER_URL,
     LlamaCppClient,
 )
-from manual_assistant.index import Cache
-from manual_assistant.ingest import Chunk
+from manual_assistant.index import Cache, _unit
+from manual_assistant.ingest import Chunk, read_pdf
 from manual_assistant.library import (
     Library,
     LibraryError,
@@ -665,7 +666,7 @@ def test_a_format_1_folder_with_whole_document_vectors_is_migrated(tmp_path):
 
     fake = FakeClient()
     lib = Library(tmp_path, fake)
-    assert lib.db.execute("PRAGMA user_version").fetchone() == (2,)
+    assert lib.db.execute("PRAGMA user_version").fetchone() == (len(library.MIGRATIONS),)
     assert (count(lib, "vectors"), count(lib, "chunk_vectors")) == (0, 2)
     assert [(d.name, d.status, d.embedded) for d in lib.documents()] == [
         ("capped", "ready", True),
@@ -760,6 +761,55 @@ def test_indexing_killed_mid_batch_resumes_at_that_batch(tmp_path):
     lib = Library(tmp_path, again)
     assert lib.process() == "" and len(again.embed_calls) == 4
     assert lib.documents()[0].status == "ready"
+
+
+def aligned(lib: Library) -> bool:
+    """Whether the matrix hybrid search uses has each chunk's own vector."""
+    found, mode, _note = lib._index("topic", "fake-embed")
+    texts = [f"{c.path}\n{c.text}" for c in found.chunks]
+    expected = np.array([_unit(v) for v in FakeClient().embed("m", texts)], dtype=np.float32)
+    return mode == "hybrid" and np.array_equal(found.vectors, expected)
+
+
+def test_vectors_stay_on_their_chunks_when_another_library_reads_the_file_again(tmp_path):
+    # Two processes on one folder: B finishes reading the file while A embeds it, which
+    # deletes A's first batches. Resuming after that gap put vectors on the wrong chunks.
+    a = open_library(tmp_path)
+    b = Library(tmp_path, FakeClient())
+    sha = a.add(SECTIONS, "sections.pdf").sha256
+    batches = []
+
+    def progress(*_args):
+        batches.append(_args)
+        if len(batches) == 2:
+            with b.db:
+                b._save(read_pdf(b._pdf(sha), "sections"), sha)
+
+    assert a.process(progress) == "" and b.process() == ""
+    starts = [s for (s,) in a.db.execute("SELECT start FROM chunk_vectors ORDER BY start")]
+    assert starts == list(range(0, 100, 16))
+    assert aligned(a)
+
+
+def test_an_upgrade_drops_vectors_saved_out_of_order_and_embeds_them_again(tmp_path):
+    lib = open_library(tmp_path)
+    lib.add(SECTIONS, "sections.pdf")
+    lib.process()
+    good = count(lib, "chunk_vectors")
+    with lib.db:  # what 0.5.0 could leave: batches from 32, one of them overlapping
+        lib.db.execute("DELETE FROM chunk_vectors WHERE start < 32")
+        lib.db.execute(
+            "INSERT INTO chunk_vectors SELECT sha, version, model, 68, count, dim, data "
+            "FROM chunk_vectors WHERE start = 64"
+        )
+        lib.db.execute(f"PRAGMA user_version = {len(library.MIGRATIONS) - 1}")
+    lib.close()
+
+    lib = Library(tmp_path, FakeClient())
+    assert count(lib, "chunk_vectors") == 0
+    assert lib.search("topic").mode == "keyword"  # until they are embedded again
+    assert lib.process() == "" and count(lib, "chunk_vectors") == good
+    assert aligned(lib)
 
 
 def test_model_change_mid_embedding_stops_and_switching_back_resumes(tmp_path):

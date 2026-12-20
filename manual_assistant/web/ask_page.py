@@ -14,9 +14,8 @@ from starlette.datastructures import State
 from starlette.responses import Response
 
 from ..answer import excerpt
-from ..library import Answer, Library
+from ..library import WORKING, Answer, Library
 from .core import Setup, locked, render, setup_state, templates
-from .library_page import WORKING
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -108,10 +107,9 @@ def poll(request: Request, job_id: str) -> Response:
 @router.get("/history")
 def history(request: Request) -> Response:
     with locked(request) as lib:
-        answers, names = lib.history(), {d.name for d in lib.documents()}
-    return render(
-        request, "history.html", answers=answers[:HISTORY_SHOWN], total=len(answers), names=names
-    )
+        answers, total = lib.history(HISTORY_SHOWN), lib.history_count()
+        names = {d.name for d in lib.documents()}
+    return render(request, "history.html", answers=answers, total=total, names=names)
 
 
 @router.post("/history/clear")

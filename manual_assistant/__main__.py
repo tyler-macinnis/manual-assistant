@@ -12,10 +12,8 @@ from .answer import excerpt
 from .client import CONTEXT_TOKENS, LLMClient
 from .index import TOP_K
 from .ingest import Chunk
-from .library import INDEXING, Library, LibraryError
+from .library import EMPTY, INDEXING, WORKING, Library, LibraryError
 
-EMPTY = "The library is empty. Add a PDF: manual-assistant add FILE.pdf"
-PENDING = ("queued", "reading", "embedding")
 FINISH = "To finish indexing from the stored copies: manual-assistant add"
 
 
@@ -44,7 +42,7 @@ def _pending(lib: Library) -> bool:
     The library's note says which documents are left out. True if some are not ready."""
     model = lib.settings().embed_model  # first: it may store the default that documents() reads
     docs = lib.documents()
-    pending = any(d.status in PENDING for d in docs)
+    pending = any(d.status in WORKING for d in docs)
     if pending or (
         model and any(d.status == "ready" and d.chunks and not d.embedded for d in docs)
     ):
