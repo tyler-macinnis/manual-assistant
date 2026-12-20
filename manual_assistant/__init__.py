@@ -1,3 +1,3 @@
 """Answers questions from technical PDFs, with citations, or says it doesn't know."""
 
-__version__ = "0.5.0"  # the one place the version is written; pyproject.toml reads it
+__version__ = "0.5.1"  # the one place the version is written; pyproject.toml reads it

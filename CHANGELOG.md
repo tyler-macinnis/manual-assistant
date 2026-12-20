@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1 - 2026-12-20
+
+- Fixed: when two copies of the app (or the app and `manual-assistant add`) indexed the same
+  document at once, some of its embedding vectors could be stored against the wrong passages,
+  and search by meaning then found the wrong text. Vectors stored that way are deleted when
+  this version first opens the library and are built again; until then that document is
+  searched by keyword.
+- **History** reads only the 200 answers it shows, so it stays fast however long it gets.
+- Settings and Ask ask llama.cpp for its model list once per page instead of once per model.
+- A library opened by this version can no longer be opened by 0.5.0.
+
 ## 0.5.0 - 2026-12-19
 
 - The app gets its models from [llama.cpp](https://github.com/ggml-org/llama.cpp)'s

@@ -12,14 +12,13 @@ from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 
 from ..ingest import doc_name
-from ..library import LibraryError
+from ..library import WORKING, LibraryError
 from . import core
 from .core import locked, render
 
 router = APIRouter()
 
 
-WORKING = ("queued", "reading", "embedding")
 READ_ONLY = (
     "cannot be written. Make it writable, or use another folder: set MANUAL_ASSISTANT_DATA "
     "and start the app again."

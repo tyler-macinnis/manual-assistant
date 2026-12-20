@@ -35,12 +35,13 @@ def _page(
     **context,
 ) -> Response:
     context = {"results": {}, "error": "", "saved": False, "checked": ""} | context
+    models = lib.models()
     return render(
         request,
         "settings.html",
         status_code,
-        setup=setup_state(lib),
-        models=lib.models(),
+        setup=setup_state(lib, models),
+        models=models,
         data=str(lib.data),
         values=values,
         check_again="/settings",  # a Test answers at /settings/test, which has no GET

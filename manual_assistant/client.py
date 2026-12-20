@@ -43,8 +43,9 @@ class LLMClient(Protocol):
 
     def list_models(self) -> list[str]: ...
 
-    def capabilities(self, model: str) -> list[str] | None:
-        """What the model can do ("completion", "embedding"), or None if not reported."""
+    def capabilities(self) -> dict[str, list[str] | None]:
+        """Each offered model and what it can do ("completion", "embedding"), or None if not
+        reported."""
         ...
 
     def embed(self, model: str, texts: list[str]) -> list[list[float]]: ...
@@ -72,18 +73,21 @@ class LlamaCppClient:
     def list_models(self) -> list[str]:
         return [m["id"] for m in self._models()]
 
-    def capabilities(self, model: str) -> list[str] | None:
+    def capabilities(self) -> dict[str, list[str] | None]:
         # The API has no field for this. A llama-server that serves several models lists how
         # it starts each one, and --embeddings makes a model answer embedding requests only
         # (asked to chat, it replies with noise, not an error). A server that lists no
         # arguments gets None, and both pickers offer the model.
+        found: dict[str, list[str] | None] = {}
         for listed in self._models():
             status = listed.get("status")
             args = status.get("args") if isinstance(status, dict) else None
-            if listed["id"] == model and isinstance(args, list):
+            can = None
+            if isinstance(args, list):
                 embeds = "--embeddings" in args or "--embedding" in args
-                return ["embedding"] if embeds else ["completion"]
-        return None
+                can = ["embedding"] if embeds else ["completion"]
+            found.setdefault(listed["id"], can)
+        return found
 
     def _models(self) -> list[dict[str, Any]]:
         models = self._request("/v1/models", None, LIST_TIMEOUT).get("data")

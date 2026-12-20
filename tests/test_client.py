@@ -71,11 +71,13 @@ def test_models_are_listed_by_id_with_what_their_arguments_say_they_do(monkeypat
     sent = replying(monkeypatch, {"object": "list", "data": models})
     llama = LlamaCppClient("http://box:1/")
     assert llama.list_models() == ["chat", "embed", "alone"]
-    assert llama.capabilities("chat") == ["completion"]
-    assert llama.capabilities("embed") == ["embedding"]
-    assert llama.capabilities("alone") is None  # not reported: offered in both pickers
-    assert llama.capabilities("other") is None
-    assert {url for url, _ in sent} == {"http://box:1/v1/models"}
+    sent.clear()
+    assert llama.capabilities() == {
+        "chat": ["completion"],
+        "embed": ["embedding"],
+        "alone": None,  # not reported: offered in both pickers
+    }
+    assert sent == [("http://box:1/v1/models", None)]  # one request for every model
     replying(monkeypatch, {"models": []})
     with pytest.raises(AIError, match="unexpected model list"):
         llama.list_models()

@@ -40,8 +40,8 @@ class FakeClient:
     def list_models(self) -> list[str]:
         return [MODEL]
 
-    def capabilities(self, model: str) -> list[str]:
-        return ["embedding"]
+    def capabilities(self) -> dict[str, list[str]]:
+        return {MODEL: ["embedding"]}
 
     def embed(self, model: str, texts: list[str]) -> list[list[float]]:
         started = time.perf_counter()
