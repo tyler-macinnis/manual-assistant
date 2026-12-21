@@ -42,7 +42,7 @@ python scripts/package.py             # Windows only: exe, frozen self-test, ins
 
 python scripts/fetch_docs.py          # download the two pinned ST PDFs into data/docs/
 python evals/run_evals.py keyword-check          # no model needed; the check CI runs
-python evals/run_evals.py retrieval              # needs llama-server and the embedding models
+python evals/run_evals.py retrieval --embed-models qwen3-embedding-0.6b   # needs llama-server; names as in its models.ini
 python evals/run_evals.py chat --model qwen2.5-7b
 python evals/run_evals.py report                 # rewrites evals/results.md and comparison.md
 ```
@@ -75,8 +75,9 @@ One pipeline, five modules in `manual_assistant/`:
    SQLite, read in one snapshot because the indexer commits batches meanwhile. Before a
    migration `library.sqlite` is copied to `backups/` (the newest `BACKUPS` = 3 are kept).
 
-Front ends call only `Library`: `manual_assistant/__main__.py` (command line) and the app in
-`manual_assistant/web/`, which `manual-assistant serve` starts:
+Front ends reach the documents, models, settings and history only through `Library`; helpers such
+as `excerpt()` and `doc_name()` they import directly. They are `manual_assistant/__main__.py`
+(command line) and the app in `manual_assistant/web/`, which `manual-assistant serve` starts:
 
 - `__init__.py`: `create_app()` opens three `Library` objects on one folder (page requests,
   the indexer, asking), so neither indexing nor a chat call holds the lock pages take.
@@ -143,8 +144,9 @@ covers every new path: streaming, partial output and API responses carry model t
   names, warnings, errors, refusals, model names) sits inside an `hx-disable` container, so
   htmx ignores any attribute in it; a polled element carries `hx-get` itself and wraps its
   content in an `hx-disable` child. `tests/test_web_hostile.py` fails if one loses either.
-- On the command line: everything printed goes through `_plain()` in `__main__.py`, which drops
-  control characters such as terminal escapes.
+- On the command line: everything printed that can carry text from a PDF, the model or llama.cpp
+  goes through `_plain()` in `__main__.py`, which drops control characters such as terminal
+  escapes.
 - On every new surface (a new page, a JSON API, an MCP tool): escape it for that surface, as
   autoescape and `hx-disable` do for the pages, and give the surface a test like
   `tests/test_web_hostile.py` that feeds it hostile text. The viewer page is in that file.
