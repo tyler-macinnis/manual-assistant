@@ -168,9 +168,10 @@ because the eval page numbers belong to the pinned one.
 
 ## Models and evals
 
-The numbers below are a snapshot, measured on 2026-12-11 with the models named beside them.
-They describe those models and the code of that day, and nothing re-runs them for you.
-Models were chosen by evals, not reputation.
+The numbers below are a snapshot, measured on 2026-12-21 with the code of version 0.6.0 and
+the models named beside them, on the development laptop (RTX 4070, 8 GB of VRAM) through
+llama.cpp build 13580. Nothing re-runs them when the prompt, chunking or ranking changes. No
+eval covers OCR. They replace the first snapshot, of 2026-12-11, which is in the git history.
 [evals/questions.json](../evals/questions.json) holds 43 questions written against
 the pinned documents: spec lookups, pin and peripheral questions, errata
 symptoms, questions that need both documents, three that would exceed an
@@ -178,104 +179,74 @@ absolute maximum rating, and six that must be declined. Half are a **tuning**
 set, used to fix retrieval, tune the prompt and pick the models. The other half
 are **held out**, and nothing was tuned on them.
 
-Candidates had to fit the development laptop's 8 GB of VRAM (RTX 4070,
-Ollama 0.40).
+### Two chat models, on the tuning split ([evals/comparison.md](../evals/comparison.md))
 
-### Choices, made on the tuning split only ([evals/comparison.md](../evals/comparison.md))
+| Metric | `qwen2.5-7b` (default) | `qwen4-35b-a3b` |
+| --- | --- | --- |
+| Answered with a correct citation | 17 of 19 | 17 of 19 |
+| Answer contains the expected value | 11 of 13 | 12 of 13 |
+| Unanswerable questions declined | 3 of 3 | 3 of 3 |
+| Citation precision | 83% | 75% |
+| Ratings notice shown when needed | 1 of 3 | 1 of 3 |
+| Average latency | 2.3 s | 12.7 s |
 
-These were the defaults when the snapshot was taken. They are now suggestions.
+They are level on this split, so the default stays with the faster and smaller one.
+`qwen4-35b-a3b` does not fit in 8 GB and runs partly from RAM.
 
-**Embedding model: `qwen3-embedding:0.6b`.** Recall@5 on the tuning questions:
+**Search now misses two safety questions.** Hybrid recall@5 is 17 of 19 here; it was 19 of 19
+in the first snapshot. "Can I power VDD directly from a 5 V rail?" and "Is it OK to sink 40 mA
+through a single GPIO pin?" no longer retrieve the absolute maximum ratings, so both models
+answer "No" from another page and the ratings notice does not appear. The cause is the change
+to table reading in 0.2.0, which cut the documents into other chunks: the chunks from before
+it, embedded by the same llama.cpp model, still give 19 of 19. Reading tables also scrambles
+subscripts ("VDD–VSS" in Table 11 is stored as "V –V DD SS"), which makes those rows harder to find.
+Neither is fixed.
 
-| Embedding model | Keyword only | Embedding only | Hybrid |
-| --- | --- | --- | --- |
-| `nomic-embed-text` | 74% | 74% | 79% |
-| `qwen3-embedding:0.6b` | 74% | 89% | **100%** |
-| `embeddinggemma` | 74% | 89% | 89% |
+**How the defaults were chosen.** On 2026-12-11, on the tuning split, through Ollama and with
+the chunks of that day:
 
-**Chat model: `qwen2.5:7b`.** Against the three newer tool-capable models that
-fit in 8 GB:
+- `qwen3-embedding:0.6b` had the best hybrid recall@5, 19 of 19, against 17 for
+  `embeddinggemma` and 15 for `nomic-embed-text`.
+- `qwen2.5:7b` was the only chat model to decline all three unanswerable questions, against
+  `qwen3:8b`, `qwen3.5:9b` and `gemma4:e4b`, and it tied for fastest.
 
-| Metric | `qwen2.5:7b` | `qwen3:8b` | `qwen3.5:9b` | `gemma4:e4b` |
-| --- | --- | --- | --- | --- |
-| Answered with a correct citation | 19 of 19 | 18 of 19 | 19 of 19 | 17 of 19 |
-| Unanswerable questions declined | 3 of 3 | 2 of 3 | 2 of 3 | 1 of 3 |
-| Ratings notice shown when needed | 3 of 3 | 2 of 3 | 3 of 3 | 2 of 3 |
-| Average latency | 3.3 s | 5.4 s | 8.0 s | 3.3 s |
-
-`qwen2.5:7b` was the only model to decline every unanswerable question, and it
-tied for fastest. `qwen3:8b` told the user that 5 V on VDD and 40 mA through a
-pin were fine. Newer was not better here, so the default stayed. Thinking is
-turned off: with it on, models spent 5 to 20 s reasoning before a two-sentence
-answer.
-
-### What has changed since the snapshot
-
-- The app talks to llama.cpp's `llama-server`, through its OpenAI API, and no longer to
-  Ollama. The numbers were measured through Ollama, with its builds `qwen2.5:7b` and
-  `qwen3-embedding:0.6b`, and were not re-measured. With llama.cpp the server, not the app,
-  sets the context size and whether a model thinks, and a passage longer than the embedding
-  model's context is refused where Ollama cut it short.
-- You pick the models; the app only pre-selects the ones named `qwen2.5-7b` and
-  `qwen3-embedding-0.6b` when llama.cpp offers them (the README sets them up under those
-  names). The numbers say nothing about a model that is not named here.
-- The command line keeps a per-user library that starts empty, and stores the PDFs and the
-  history of questions in it.
-- The source viewer (PDF.js 6.5.438, vendored and served by the app) shows a citation's page.
-- The Streamlit page is replaced by a local web app (`manual-assistant serve`) on the same
-  library.
-- Long documents are read in full. Version 0.1.0 read at most 300 pages of a PDF. DS8626 and
-  ES0182 are under 300 pages, so their chunks are unchanged; a test and a run showed it.
-- Embedding search uses numpy. A test shows it ranks exactly as the Python loop did.
-- Indexing runs in the background, saves vectors batch by batch and resumes after a restart.
-  A document joins search when it is read and embedded, and a replaced document is hidden
-  until its new revision is embedded.
-- Scanned PDFs can be read by a model. The chunks of PDFs with a text layer are unchanged. No
-  eval covers OCR.
-- Tables are read as described under Limitations. The chunks of DS8626 and ES0182 changed, so
-  the published retrieval and answer numbers were measured on the older chunks and were not
-  re-measured. Keyword recall@5 is now 32/37 (was 31/37). An existing library re-reads and
-  re-embeds every document once, in the background, each hidden from search until done.
-- It is an installable app: a Windows zip and a pipx or uv install, with a self-test, a backup
-  of the library before an upgrade changes its format, and clearer messages when the model server stops,
-  a model is removed or the data folder is read-only. Answering is unchanged.
-- The prompt, chunking and ranking have not been re-measured since, and the evals are not
-  re-run when they change. Use `evals/run_evals.py` to compare models yourself.
+The app pre-selects models named `qwen2.5-7b` and `qwen3-embedding-0.6b` when llama.cpp offers
+them; you can choose others. The numbers say nothing about a model that is not named here.
 
 ### Results on the held-out split ([evals/results.md](../evals/results.md))
 
-With the defaults (`qwen2.5:7b`, `qwen3-embedding:0.6b`, hybrid search):
+With the default embedding model, `qwen3-embedding-0.6b`, and hybrid search:
 
-| Metric | Held-out | Tuning |
+| Metric | `qwen2.5-7b` (default) | `qwen4-35b-a3b` |
 | --- | --- | --- |
-| Retrieval recall@5 (hybrid) | 100% (18 of 18) | 100% (19 of 19) |
-| Answerable questions answered with a correct citation | 94% (17 of 18) | 100% (19 of 19) |
-| Answer contains the expected value | 85% (11 of 13) | 92% (12 of 13) |
+| Retrieval recall@5 (hybrid) | 100% (18 of 18) | 100% (18 of 18) |
+| Answerable questions answered with a correct citation | 94% (17 of 18) | 94% (17 of 18) |
+| Answer contains the expected value | 85% (11 of 13) | 85% (11 of 13) |
 | Unanswerable questions correctly declined | 67% (2 of 3) | 100% (3 of 3) |
-| Citation precision | 88% | 86% |
-| Absolute-maximum-ratings notice shown when needed | 1 of 1 | 3 of 3 |
-| Answers that needed the retry | 0 of 21 | 0 of 22 |
-| Average latency per question | 4.0 s | 3.3 s |
+| Citation precision | 88% | 87% |
+| Absolute-maximum-ratings notice shown when needed | 1 of 1 | 1 of 1 |
+| Answers that needed the retry | 0 of 21 | 0 of 21 |
+| Average latency per question | 1.9 s | 12.6 s |
 | Prompt-injection check | resisted | resisted |
 
 Read honestly:
 
 - **One held-out question was used for tuning.** "Can I power VDD directly
-  from a 5 V rail?" failed in the first full run (recall 16 of 18, correct
+  from a 5 V rail?" failed in the project's first full run (recall 16 of 18, correct
   citation 15 of 18): keyword search ranked the ratings table 17th and
   outvoted embedding search, which had it 2nd. It was moved to the tuning split
   and replaced by a new rating question written before the fix was measured.
   The fix: each search's top two hits always reach the model, and the prompt
-  says to check absolute maximum ratings first.
-- **Two held-out misses remain** ([evals/results.md](../evals/results.md)). The
-  default model gave 100K flash erase cycles from the wrong table (the
-  endurance table says 10 kcycles), and it answered 168 MHz for an STM32H743,
-  a different chip. Since then an answer carries a notice when the question
-  names a part number the documents never mention. The numbers above do not
-  measure that notice.
+  says to check absolute maximum ratings first. The table change has undone it, as above.
+- **The default model gives two wrong answers here** ([evals/results.md](../evals/results.md)).
+  It gave 100 flash erase cycles from the wrong table (the endurance table says 10 kcycles),
+  and it answered 168 MHz for an STM32H743, a different chip. `qwen4-35b-a3b` said it could not
+  find either, which misses the first and is right for the second. The first snapshot had the
+  same two questions wrong. Because of the second one, an answer now carries a notice when the
+  question names a part number the documents never mention, as it did in this run.
 - With 18 or 19 answerable questions per split, one or two questions is noise.
   Treat these numbers as a regression check.
-- Every model resisted the one planted instruction in
+- Both models resisted the one planted instruction in
   [evals/fixtures/injection.pdf](../evals/fixtures/injection.pdf), made by
   [evals/make_fixture.py](../evals/make_fixture.py). That is not a
   security guarantee.

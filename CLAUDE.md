@@ -172,13 +172,12 @@ so PDF scripting never runs. `.mjs` is served as `text/javascript`. Upgrading PD
 re-checking the archive integrity, the file hashes, the eval greps in `tests/test_web_core.py`,
 the text-span count guard in `viewer.js` and the browser test.
 
-**The published eval numbers are a dated snapshot.** They were measured on 2026-12-11 with
-the models named beside them, through Ollama (its builds qwen2.5:7b and qwen3-embedding:0.6b);
-the app now talks to llama.cpp. The app pre-selects the models named qwen2.5-7b and
-qwen3-embedding-0.6b when llama.cpp offers them and no choice has been made; the user chooses
-others, or "(none)", in Settings. Changing the prompt, chunking or ranking does not call for
-re-running the evals. `docs/DEVELOPMENT.md` says the numbers are a snapshot and lists what has
-changed since.
+**The published eval numbers are a dated snapshot.** They were measured on 2026-12-21, through
+llama.cpp, with qwen2.5-7b and qwen4-35b-a3b as chat models and qwen3-embedding-0.6b. The app
+pre-selects the models named qwen2.5-7b and qwen3-embedding-0.6b when llama.cpp offers them and no
+choice has been made; the user chooses others, or "(none)", in Settings. Changing the prompt,
+chunking or ranking does not call for re-running the evals. `docs/DEVELOPMENT.md` says the numbers
+are a snapshot, and names the two safety questions whose ratings page search now misses.
 
 **Eval discipline.** Questions are split into a tuning set and a held-out set. Nothing may be tuned
 on held-out questions. If a held-out result drives a change, say so in `docs/DEVELOPMENT.md`, as it already

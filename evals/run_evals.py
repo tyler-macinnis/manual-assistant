@@ -31,7 +31,6 @@ from manual_assistant.index import TOP_K, Cache, build_index  # noqa: E402
 
 EVALS = ROOT / "evals"
 RUNS = EVALS / "runs"
-EMBED_MODELS = ["nomic-embed-text", "qwen3-embedding:0.6b", "embeddinggemma"]
 MODES = ["keyword", "embedding", "hybrid"]
 SPLITS = {"tune": "tuning", "heldout": "held-out"}
 # Keyword-only recall@5 over every answerable question. CI fails below it.
@@ -314,8 +313,9 @@ def run_report() -> None:
         intro("tune"),
         "",
         (
-            "The prompt was tuned and the default models were chosen from these numbers "
-            "only. The held-out numbers are in [results.md](results.md)."
+            "The prompt was tuned and the default models were chosen on these questions "
+            "only, in earlier runs (docs/DEVELOPMENT.md). The held-out numbers are in "
+            "[results.md](results.md)."
         ),
         "",
         *tables("tune", questions, runs, retrieval),
@@ -372,7 +372,7 @@ def main() -> int:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     retrieval = commands.add_parser("retrieval")
-    retrieval.add_argument("--embed-models", nargs="+", default=EMBED_MODELS)
+    retrieval.add_argument("--embed-models", nargs="+", default=[DEFAULT_EMBED_MODEL])
     retrieval.add_argument(
         "--tune-only", action="store_true", help="print the tuning split only; save nothing"
     )
