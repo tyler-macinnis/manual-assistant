@@ -1,11 +1,11 @@
 {# The polled status region: progress and refusals, never a form. Polls only while the
    indexer is busy. Names and reasons come from filenames, PDFs and llama.cpp: untrusted. #}
-{% set labels = {"queued": "Waiting", "reading": "Reading", "embedding": "Embedding"} %}
+{% set labels = {"queued": "Waiting", "reading": "Reading", "ocr": "Reading by OCR", "embedding": "Embedding"} %}
 <div id="status"{% if busy %} hx-get="/library/status" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
   <div hx-disable>
     {% for name, (stage, done, total) in working.items() %}
-    <p class="progress"><label for="progress-{{ loop.index }}">{{ labels[stage] }} {{ name }}
-      {%- if done is not none %}: {{ "page" if stage == "reading" else "chunk" }} {{ "{:,}".format(done) }} of {{ "{:,}".format(total) }}{% endif %}</label>
+    <p class="progress"><label for="progress-{{ loop.index }}">{{ "Waiting for OCR:" if stage == "ocr" and done is none else labels[stage] }} {{ name }}
+      {%- if done is not none %}: {{ "chunk" if stage == "embedding" else "page" }} {{ "{:,}".format(done) }} of {{ "{:,}".format(total) }}{% endif %}</label>
       {% if done is not none %}<progress id="progress-{{ loop.index }}" max="{{ total }}" value="{{ done }}"></progress>
       {%- else %}<progress id="progress-{{ loop.index }}"></progress>{% endif %}</p>
     {% else %}

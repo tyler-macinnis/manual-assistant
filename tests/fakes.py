@@ -1,13 +1,27 @@
-"""A model client for tests: deterministic embeddings and scripted chat replies."""
+"""A model client for tests: deterministic embeddings, scripted chat replies, and scans it can
+read."""
 
 from __future__ import annotations
 
+import io
 import zlib
+
+from PIL import Image
 
 from manual_assistant.client import AIError
 from manual_assistant.index import tokenize
 
 DIM = 64
+SHADE = 12  # a scan's page n is one flat grey, n * SHADE, which survives drawing and JPEG
+
+
+def make_scan(pages: int, first: int = 1) -> bytes:
+    """An image-only PDF. Its pages are shaded as pages first, first + 1, ... (up to 20), so
+    FakeClient can tell which page an image shows."""
+    images = [Image.new("L", (170, 220), n * SHADE) for n in range(first, first + pages)]
+    out = io.BytesIO()
+    images[0].save(out, "PDF", save_all=True, append_images=images[1:], resolution=20)
+    return out.getvalue()
 
 
 class FakeClient:
@@ -16,12 +30,20 @@ class FakeClient:
     Set down to make every call fail as if llama.cpp were not running, embed_fails to make only
     embedding requests fail, or chat_fails to make only chat requests fail (llama.cpp stopped
     after the question was embedded).
+
+    scans holds the text of each page shade of make_scan(); None is a reply cut off, and a list
+    gives one reply per request. ocr_calls records the shades read, in order.
     """
 
     def __init__(
-        self, replies: list[str] | None = None, models: dict[str, list[str] | None] | None = None
+        self,
+        replies: list[str] | None = None,
+        models: dict[str, list[str] | None] | None = None,
+        scans: dict[int, str | list[str | None] | None] | None = None,
     ) -> None:
         self.replies = list(replies or [])
+        self.scans = scans or {}
+        self.ocr_calls: list[int] = []
         self.models = (
             {"fake-chat": ["completion"], "fake-embed": ["embedding"]} if models is None else models
         )
@@ -63,3 +85,12 @@ class FakeClient:
             raise AIError("could not reach llama.cpp at http://fake (is llama-server running?)")
         self.chat_calls.append(messages)
         return self.replies.pop(0)
+
+    def transcribe(self, model, instruction, jpeg) -> str | None:
+        self._check()
+        with Image.open(io.BytesIO(jpeg)) as image:
+            assert image.format == "JPEG" and image.mode == "L"
+            shade = round(image.getpixel((image.width // 2, image.height // 2)) / SHADE)
+        self.ocr_calls.append(shade)
+        text = self.scans.get(shade, "")
+        return text.pop(0) if isinstance(text, list) else text

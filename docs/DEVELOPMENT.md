@@ -37,6 +37,7 @@ manual-assistant search "I2C busy flag" -k 5
 manual-assistant ask "Why does my I2C bus stay busy after a reset?"
 manual-assistant models --test               # llama.cpp's models; --test tries the chosen ones
 manual-assistant settings --chat-model qwen2.5-7b --embed-model qwen3-embedding-0.6b
+manual-assistant settings --ocr-model qwen4-35b-a3b            # reads scans; none by default
 manual-assistant settings --server-url http://127.0.0.1:8080   # where llama-server answers
 manual-assistant settings --max-pages 400    # 0 = no limit; "none" unsets a model
 manual-assistant selftest
@@ -49,7 +50,16 @@ index a document twice or show a stale status until the work finishes.
 
 ## Limitations in detail
 
-- **Scanned PDFs are refused.** There is no OCR.
+- **Scanned PDFs are read by a model, or refused.** A PDF with almost no text (under 20
+  characters per page on average) counts as a scan. Without an OCR model it is refused.
+  - A PDF that mixes scanned and text pages is not handled: with enough text it is read as a
+    text PDF and its scanned pages are skipped without a warning; with too little, every page
+    goes to the model.
+  - The model can misread or invent text, so an answer that cites a scan carries a notice.
+    `qwen4-35b-a3b` did well in our tests; `gemma4-e4b-it-qat` invented table rows.
+  - Handwriting is not tested. The source viewer cannot highlight a scan.
+  - A page whose reply is cut off, or that cannot be drawn, is tried twice, then left out with a
+    warning on the document.
 - **Tables are read only in part.** Ruled tables that have a "Table N." caption are read with
   pdfplumber, one row per line with cells separated by `|`, and the caption and header are
   repeated on every chunk of a long table. Tables without a caption or without ruling lines,
@@ -96,7 +106,7 @@ index a document twice or show a stale status until the work finishes.
 
 ```mermaid
 flowchart TD
-    pdfs([PDFs]) --> ingest["Ingestion (pypdf, pdfplumber for tables)<br/>chunks with document, page and section title"]
+    pdfs([PDFs]) --> ingest["Ingestion (pypdf, pdfplumber for tables;<br/>scans: page images read by the OCR model)<br/>chunks with document, page and section title"]
     ingest --> cache[("Library, in SQLite<br/>chunks by file SHA-256, vectors by embedding model")]
     cache --> kw["Keyword search: BM25<br/>part numbers, pins and peripherals boosted"]
     cache --> emb["Embedding search<br/>llama.cpp /v1/embeddings"]
@@ -116,7 +126,8 @@ flowchart TD
 
 | Step | Where |
 | --- | --- |
-| Ingestion: outline, then heading-like lines, then overlapping chunks; tables read with pdfplumber; scans refused | [manual_assistant/ingest.py](../manual_assistant/ingest.py) |
+| Ingestion: outline, then heading-like lines, then overlapping chunks; tables read with pdfplumber | [manual_assistant/ingest.py](../manual_assistant/ingest.py) |
+| Scans: drawing a page, and the instruction the OCR model gets | [manual_assistant/ocr.py](../manual_assistant/ocr.py) |
 | Hybrid retrieval (BM25 in Python, embedding search in numpy) | [manual_assistant/index.py](../manual_assistant/index.py) |
 | Answering, citation validation, notices | [manual_assistant/answer.py](../manual_assistant/answer.py) |
 | `LLMClient` protocol and the llama.cpp client (standard library only) | [manual_assistant/client.py](../manual_assistant/client.py) |
@@ -125,9 +136,29 @@ flowchart TD
 | The update check and the installer's download / the notice and the Update button | [manual_assistant/updates.py](../manual_assistant/updates.py) / [manual_assistant/web/update_page.py](../manual_assistant/web/update_page.py) |
 | The self-test / the Windows build and installer | [manual_assistant/selftest.py](../manual_assistant/selftest.py) / [packaging/](../packaging/), [scripts/package.py](../scripts/package.py) |
 
+### Scans
+
+`Library.add()` calls no model, so a scan is stored with the status `ocr`. `process()` reads
+scans last, one page at a time: `ocr.draw()` draws the page with pdfium at 200 dpi, in grey, as
+a JPEG; the model transcribes it; and the text is saved in `ocr_pages`, keyed by file, page,
+model and instruction version. A new upload, a removal, a saved setting or a stop interrupts it
+before the next page, and the next run goes on from there. When every page is there, `read_ocr()`
+turns "Table N." captions with " | " rows into tables, and the rest is the same code as for a
+text PDF.
+
+A finished scan is never read again: a new chunker version, instruction or OCR model uses the
+saved pages. An unfinished one starts again under another model, so that no document mixes two.
+
+Tried on 2026-12-21 on the development laptop, with `qwen4-35b-a3b` for OCR, `qwen2.5-7b` for
+answers and a `llama-server` that keeps two models loaded: DS8626 pages 1, 56, 81, 112 and 185
+as an image-only PDF took 59 to 111 s per page, the first with the model's load. Four questions
+about values in its tables were answered correctly. A question asked while a page was being
+read took 13 to 15 s, against 2 s with nothing else running, and the page still finished.
+That is one small test, not an eval.
+
 ### The documents
 
-Any technical PDF with a text layer works. The evals use two
+Any technical PDF with a text layer works, and a scan when an OCR model is chosen. The evals use two
 public STMicroelectronics documents: the STM32F405/407 datasheet (DS8626) and
 its errata sheet (ES0182). They are ST's copyright, so they are **not in this
 repository**. From a clone, `python scripts/fetch_docs.py` downloads them into the git-ignored
@@ -199,6 +230,8 @@ answer.
 - Indexing runs in the background, saves vectors batch by batch and resumes after a restart.
   A document joins search when it is read and embedded, and a replaced document is hidden
   until its new revision is embedded.
+- Scanned PDFs can be read by a model. The chunks of PDFs with a text layer are unchanged. No
+  eval covers OCR.
 - Tables are read as described under Limitations. The chunks of DS8626 and ES0182 changed, so
   the published retrieval and answer numbers were measured on the older chunks and were not
   re-measured. Keyword recall@5 is now 32/37 (was 31/37). An existing library re-reads and

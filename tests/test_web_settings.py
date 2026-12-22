@@ -11,7 +11,12 @@ from .fakes import FakeClient
 from .web import add_doc, browser, make_app
 
 VOLTS = make_pdf([["1 Ratings", "The widget runs at up to 12 volts."]], outline=[("1 Ratings", 0)])
-MODELS = {"alpha-chat": ["completion"], "beta-embed": ["embedding"], "gamma-any": None}
+MODELS = {
+    "alpha-chat": ["completion"],
+    "beta-embed": ["embedding"],
+    "gamma-any": None,
+    "delta-eyes": ["completion", "image"],
+}
 FORM = {
     "chat_model": "alpha-chat",
     "embed_model": "beta-embed",
@@ -61,9 +66,10 @@ def test_pickers_follow_reported_capability(tmp_path):
     with make_app(tmp_path, FakeClient(models=MODELS)) as app:
         html = browser(app).get("/settings").text
         # A model that reports nothing is offered in both.
-        assert options(html, "chat_model") == ["", "alpha-chat", "gamma-any"]
+        assert options(html, "chat_model") == ["", "alpha-chat", "gamma-any", "delta-eyes"]
         assert options(html, "embed_model") == ["", "beta-embed", "gamma-any"]
-        assert selected(html, "chat_model") == ("", "(none)")
+        assert options(html, "ocr_model") == ["", "gamma-any", "delta-eyes"]
+        assert selected(html, "chat_model") == selected(html, "ocr_model") == ("", "(none)")
         assert '<label for="chat_model">' in html and '<label for="embed_model">' in html
         assert 'type="url"' in html and 'type="number"' in html and 'min="0"' in html
         # A request cannot set llama.cpp's context size, so there is no field: a hint instead.

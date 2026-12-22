@@ -226,8 +226,9 @@ class Indexer:
     """Adds, removes and processes in order on one thread with its own Library, so a long
     read or embed never holds the request lock and a remove cannot race an add.
 
-    add(), remove() and stop() cut embedding at the next batch, so an upload does not wait
-    for a long document; the next job's process() resumes the saved batches.
+    Any new job, and stop(), cut embedding at the next batch and OCR at the next page, so an
+    upload or a new setting does not wait for a long document; the next job's process()
+    resumes from what was saved.
     shortcut: an upload still queued when the app stops is dropped (add it again); record
     a row at upload time if that ever matters.
     """
@@ -236,11 +237,10 @@ class Indexer:
         self.lib = lib
         self.progress: dict[str, tuple[str, int, int]] = {}  # name -> (stage, done, total)
         self.refused: list[tuple[str, str]] = []  # refusals that leave no failed row
-        self.note = ""  # why vectors could not be built, or why a job stopped
+        self.note = ""  # why vectors could not be built, or why OCR or a job stopped
         self.queued: list[str] = []  # names of uploads whose job has not started
         self._jobs: queue.Queue[Callable[[], None] | None] = queue.Queue()
         self._lock = threading.Lock()
-        self._removing = 0  # remove jobs queued and not yet started
         self._stopping = False
         self._thread = threading.Thread(target=self._run, name="indexer", daemon=True)
         self._thread.start()
@@ -257,10 +257,8 @@ class Indexer:
         self._jobs.put(lambda: self._add(filename, source))
 
     def remove(self, name: str | None) -> None:
-        """None removes every document. Waits behind queued adds, but cuts the embedding
-        in progress at its next batch; the remove job then resumes it."""
-        with self._lock:
-            self._removing += 1
+        """None removes every document. Waits behind queued adds, but cuts the embedding or
+        OCR in progress; the remove job then resumes it."""
         self._jobs.put(lambda: self._remove(name))
 
     def process(self) -> None:
@@ -275,7 +273,8 @@ class Indexer:
 
     def stop(self) -> bool:
         """Drop the queued jobs, cut embedding at the next batch, and wait for the thread.
-        True if it ended: a read in progress cannot be cut and may outlast the wait."""
+        True if it ended: a read or a page of OCR in progress cannot be cut and may outlast the
+        wait."""
         self._stopping = True
         with contextlib.suppress(queue.Empty):
             while True:
@@ -286,7 +285,7 @@ class Indexer:
         return not self._thread.is_alive()
 
     def _stop(self) -> bool:
-        return self._stopping or self._removing > 0 or bool(self.queued)
+        return self._stopping or not self._jobs.empty()
 
     def _run(self) -> None:
         while (job := self._jobs.get()) is not None:
@@ -320,12 +319,10 @@ class Indexer:
         self._process()
 
     def _remove(self, name: str | None) -> None:
-        with self._lock:
-            self._removing -= 1
         for doc in self.lib.documents():
             if name is None or doc.name == name:
                 self.lib.remove(doc.name)
-        self._process()  # resume the embedding this remove cut
+        self._process()  # resume what this remove cut
 
     def _process(self) -> None:
         self.note = self.lib.process(self._progress, self._stop)

@@ -1,3 +1,4 @@
+import base64
 import http.server
 import io
 import json
@@ -61,21 +62,34 @@ def replying(monkeypatch, reply) -> list[tuple[str, dict | None]]:
     return sent
 
 
+def inputs(*kinds: str) -> dict:
+    return {"input_modalities": list(kinds), "output_modalities": ["text"]}
+
+
 def test_models_are_listed_by_id_with_what_their_arguments_say_they_do(monkeypatch):
     models = [
         {"id": "chat", "status": {"value": "unloaded", "args": ["llama-server", "--jinja"]}},
         {"id": "embed", "status": {"value": "loaded", "args": ["llama-server", "--embeddings"]}},
         {"id": "alone"},  # a server with one model lists no arguments
+        {"id": "text", "status": {"args": ["llama-server"]}, "architecture": inputs("text")},
+        {"id": "eyes", "status": {"args": []}, "architecture": inputs("text", "image")},
+        {"id": "embed-eyes", "status": {"args": ["--embeddings"]}, "architecture": inputs("image")},
+        {"id": "alone-text", "architecture": inputs("text")},
         7,
     ]
     sent = replying(monkeypatch, {"object": "list", "data": models})
     llama = LlamaCppClient("http://box:1/")
-    assert llama.list_models() == ["chat", "embed", "alone"]
+    names = ["chat", "embed", "alone", "text", "eyes", "embed-eyes", "alone-text"]
+    assert llama.list_models() == names
     sent.clear()
     assert llama.capabilities() == {
-        "chat": ["completion"],
+        "chat": ["completion", "image"],  # it does not say whether it accepts images
         "embed": ["embedding"],
-        "alone": None,  # not reported: offered in both pickers
+        "alone": None,  # not reported: offered in every picker
+        "text": ["completion"],
+        "eyes": ["completion", "image"],
+        "embed-eyes": ["embedding"],  # it cannot write a transcription
+        "alone-text": ["completion", "embedding"],
     }
     assert sent == [("http://box:1/v1/models", None)]  # one request for every model
     replying(monkeypatch, {"models": []})
@@ -168,3 +182,33 @@ def test_a_redirect_is_refused_not_followed(monkeypatch):
             server.shutdown()
             server.server_close()
     assert seen == []
+
+
+def test_transcribe_sends_the_image_and_tells_a_cut_off_reply(monkeypatch):
+    reply = {"choices": [{"message": {"content": "VDD | 3.6"}, "finish_reason": "stop"}]}
+    sent = replying(monkeypatch, reply)
+    assert LlamaCppClient().transcribe("eyes", "Read it.", b"\xff\xd8jpeg") == "VDD | 3.6"
+    [(url, payload)] = sent
+    assert url == "http://127.0.0.1:8080/v1/chat/completions"
+    [message] = payload.pop("messages")
+    image = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8jpeg").decode()
+    assert message == {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "Read it."},
+            {"type": "image_url", "image_url": {"url": image}},
+        ],
+    }
+    assert payload == {
+        "model": "eyes",
+        "stream": False,
+        "temperature": 0,
+        "max_tokens": client.OCR_TOKENS,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    reply["choices"][0]["finish_reason"] = "length"
+    replying(monkeypatch, reply)
+    assert LlamaCppClient().transcribe("eyes", "Read it.", b"") is None
+    replying(monkeypatch, {"choices": ["?"]})
+    with pytest.raises(AIError, match="unexpected chat response"):
+        LlamaCppClient().transcribe("eyes", "Read it.", b"")

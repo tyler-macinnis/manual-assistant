@@ -2,8 +2,9 @@
 settings and the history. No interface code: the command line and the app both call this.
 
     <data>/library.sqlite      Cache's docs table (chunks), chunk_vectors (saved batch by
-                               batch), documents, history, settings, and Cache's empty
-                               vectors table (only the evals' own file uses it)
+                               batch), ocr_pages (the text of scans, saved page by page),
+                               documents, history, settings, and Cache's empty vectors
+                               table (only the evals' own file uses it)
     <data>/pdfs/<sha256>.pdf   each PDF as added, named by content
     <data>/backups/            library.sqlite as it was before each of the last migrations
 """
@@ -29,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 from . import answer as answering
-from . import index
+from . import index, ocr
 from .client import (
     DEFAULT_CHAT_MODEL,
     DEFAULT_EMBED_MODEL,
@@ -39,18 +40,24 @@ from .client import (
     LLMClient,
 )
 from .index import EMBED_BATCH, TOP_K, Cache, Index, _unit, prefixes
-from .ingest import Chunk, Document, NoTextLayer, doc_name, read_pdf
+from .ingest import Chunk, Document, NoTextLayer, doc_name, page_count, read_ocr, read_pdf
 
-Progress = Callable[[str, str, int, int], None]  # (document, "reading" | "embedding", done, total)
+# (document, "reading" | "ocr" | "embedding", done, total)
+Progress = Callable[[str, str, int, int], None]
 
 ADD_AGAIN = "Add the file again: manual-assistant add FILE.pdf"
 EMPTY = "The library is empty. Add a PDF: manual-assistant add FILE.pdf"
-WORKING = ("queued", "reading", "embedding")  # statuses of a document not yet searchable
+# The statuses of a document not yet searchable. "ocr" is a scan with pages still to read.
+WORKING = ("queued", "reading", "ocr", "embedding")
 ORPHAN_AGE = 3600.0  # seconds: older than any add() still reading its file
 MAX_PAGE_LIMIT = 1_000_000  # no PDF is longer; a huge limit overflowed SQLite's integers
 GENERATION = "vector_generation"  # settings key: counts deletions of chunk_vectors
 PASSAGES = "These are the matching passages."
 CHECK_SERVER = "Check llama.cpp, then ask again (manual-assistant models --test)."
+TURN_ON_OCR = (
+    "A model that accepts images can read it: manual-assistant settings --ocr-model NAME (see "
+    "manual-assistant models), then add the file again."
+)
 BACKUPS = 3  # copies of library.sqlite kept from before the latest migrations
 INDEXING = (
     "Your documents are still being indexed. Ask again when the Library page shows them "
@@ -128,12 +135,22 @@ def _drop_misplaced_vectors(db: sqlite3.Connection) -> None:
             )
 
 
+def _ocr_pages(db: sqlite3.Connection) -> None:
+    """The text a model read on each page of a scan, saved as it arrives. NULL: a page it could
+    not read, which is not tried again."""
+    db.execute(
+        "CREATE TABLE ocr_pages (sha TEXT NOT NULL, page INTEGER NOT NULL, model TEXT NOT NULL, "
+        "version INTEGER NOT NULL, text TEXT, PRIMARY KEY (sha, page, model, version))"
+    )
+
+
 # Step i takes the schema from version i to i + 1. Append steps; never edit an old one.
 # Steps use execute(), not executescript(), which commits and would end migrate()'s transaction.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _create_tables,
     _vector_batches,
     _drop_misplaced_vectors,
+    _ocr_pages,
 ]
 
 
@@ -207,13 +224,14 @@ def _back_up(db: sqlite3.Connection, backups: Path, version: int) -> None:
 class DocInfo:
     name: str
     sha256: str
-    status: str  # queued | reading | embedding | ready | failed
-    error: str  # the reason when failed, else ""
+    status: str  # queued | reading | ocr | embedding | ready | failed
+    error: str  # the reason when failed, or why OCR waits, else ""
     pages: int  # 0 until read
     chunks: int  # 0 until read
     warnings: list[str]
     added_at: str  # ISO 8601, UTC
     embedded: bool  # has vectors for the current embedding model
+    ocr: bool = False  # a scan: its text was read by a model
 
 
 @dataclass
@@ -248,12 +266,14 @@ class Settings:
     server_url: str
     max_pages: int = 0  # pages read per document; 0 = every page
     update_check: bool = True  # ask GitHub for a newer version when the app starts
+    ocr_model: str = ""  # reads scans; "" = none, and then a scan is refused
 
 
 @dataclass
 class Models:
     chat: list[str]
     embed: list[str]
+    ocr: list[str]  # those that accept images, or do not say
     error: str  # "" or why llama.cpp could not be asked (the lists are then empty)
 
 
@@ -346,8 +366,9 @@ class Library:
         """Store and read a PDF, given as bytes or a path. A refused file comes back as "failed"
         with the reason; a path that cannot be read raises OSError.
 
-        Calls no model: the document joins search when process() has embedded it. While a new
-        revision of a document is read, the old one stays searchable.
+        Calls no model: the document joins search when process() has embedded it, and, for a
+        scan, had a model read its pages first. While a new revision of a document is read
+        here, the old one stays searchable.
         """
         name = doc_name(filename)
         sha, temp = self._copy(source)
@@ -386,19 +407,26 @@ class Library:
             # Read before anything is deleted, so a refused file leaves the old one intact.
             doc = read_pdf(self._pdf(sha), name, _stage(progress, name, "reading"), cap)
         except (NoTextLayer, ValueError) as exc:
-            _remove_file(self._pdf(sha))
-            if replacing:
-                return DocInfo(name, sha, "failed", str(exc), 0, 0, [], "", False)
-            self._set(name, "failed", str(exc))
-            return self._info(name)
+            scan = isinstance(exc, NoTextLayer)
+            if not (scan and self._get("ocr_model")):
+                reason = f"{exc} {TURN_ON_OCR}" if scan else str(exc)
+                _remove_file(self._pdf(sha))
+                if replacing:
+                    return DocInfo(name, sha, "failed", reason, 0, 0, [], "", False)
+                self._set(name, "failed", reason)
+                return self._info(name)
+            doc = None  # process() has the model read it
         with self.db:
             if old and old[0] != sha:
                 self._drop(old[0])  # one revision per name: their chunk ids would collide
-            self._save(doc, sha)
+                self._drop_pages(old[0])
+            if doc:
+                self._save(doc, sha)
+                self._drop_pages(sha)
             self.db.execute(
                 "INSERT OR REPLACE INTO documents (name, sha, status, error, added_at, max_pages) "
-                "VALUES (?, ?, 'embedding', '', ?, ?)",
-                (name, sha, _now(), cap),
+                "VALUES (?, ?, ?, '', ?, ?)",
+                (name, sha, "embedding" if doc else "ocr", _now(), cap),
             )
         if old and old[0] != sha:
             _remove_file(self._pdf(old[0]))
@@ -407,12 +435,14 @@ class Library:
     def process(
         self, progress: Progress | None = None, stop: Callable[[], bool] | None = None
     ) -> str:
-        """Read what is queued, then embed what lacks vectors for the embedding model, one
-        batch at a time. A document joins search when it is done.
+        """Read what is queued, embed what lacks vectors for the embedding model, one batch at a
+        time, and last have the OCR model read the scans, one page at a time. A document joins
+        search when it is done.
 
-        Each batch is saved as it arrives, so a call stopped by stop() (checked before each
-        batch), by a change of embedding model, or by a kill, resumes where it was.
-        Returns "" or why vectors could not be built; documents are then searchable by keyword.
+        Each batch and page is saved as it arrives, so a call stopped by stop() (checked before
+        each), by a change of model, or by a kill, resumes where it was.
+        Returns "" or what went wrong: why vectors could not be built (documents are then
+        searchable by keyword), and why a scan is still waiting.
         """
         cap = self._max_pages()
         with self.db:
@@ -435,11 +465,19 @@ class Library:
                 continue
             try:
                 doc = read_pdf(self._pdf(sha), name, _stage(progress, name, "reading"), cap)
-            except (NoTextLayer, ValueError) as exc:
+            except NoTextLayer as exc:
+                # Pages already read are used even when no OCR model is chosen any more.
+                if self._get("ocr_model") or self._has_pages(sha):
+                    self._set(name, "ocr")
+                else:
+                    self._set(name, "failed", f"{exc} {TURN_ON_OCR}")
+                continue
+            except ValueError as exc:
                 self._set(name, "failed", f"{exc} {ADD_AGAIN}")
                 continue
             with self.db:
                 self._save(doc, sha)
+                self._drop_pages(sha)  # a new page limit can reach text in a former scan
                 # Only if still "reading": another Library may have queued it again meanwhile.
                 self.db.execute(
                     "UPDATE documents SET status = 'embedding', max_pages = ? "
@@ -453,6 +491,30 @@ class Library:
             if file.stem not in named and _age(file) > ORPHAN_AGE:
                 _remove_file(file)
 
+        notes = [self._embed_all(progress, stop)]
+        if notes[0] is None:
+            return ""
+        scans = self.db.execute(
+            "SELECT name, sha FROM documents WHERE status = 'ocr' ORDER BY added_at, name"
+        ).fetchall()
+        for name, sha in scans:  # last: a scan can take hours, and nothing else waits for it
+            try:
+                finished = self._read_scan(name, sha, cap, progress, stop)
+            except Exception as exc:  # noqa: BLE001 - whatever it was, the pages read are kept
+                self._ocr_waits(name, sha, f"OCR stopped: {exc}")
+                notes.append(
+                    f"OCR of {name} stopped ({exc}). The pages already read are kept. Check "
+                    "llama.cpp (manual-assistant models --test), then run the command again."
+                )
+                continue  # the next scan may still work
+            embedded = self._embed_all(progress, stop) if finished else None
+            if embedded is None:
+                break  # stopped: the next process() resumes
+            notes.append(embedded)
+        return " ".join(dict.fromkeys(note for note in notes if note))
+
+    def _embed_all(self, progress: Progress | None, stop: Callable[[], bool] | None) -> str | None:
+        """Embed every document that lacks vectors; "" or why it failed, None if stopped."""
         model = self.settings().embed_model
         if not model:
             self._finish()
@@ -471,7 +533,7 @@ class Library:
         try:
             for name, sha in work:
                 if not self._embed(name, sha, model, progress, stop):
-                    return ""  # stopped: the next process() resumes
+                    return None  # stopped: the next process() resumes
                 self._finish(name, sha)
         except Exception as exc:  # noqa: BLE001 - whatever it was, no document may stay hidden
             self._finish()
@@ -489,7 +551,8 @@ class Library:
             "SELECT d.name, d.sha, d.status, d.error, coalesce(c.pages, 0), "
             "coalesce(json_array_length(c.chunks), 0), coalesce(c.warnings, '[]'), d.added_at, "
             "(SELECT coalesce(sum(v.count), 0) FROM chunk_vectors v "
-            "WHERE v.sha = d.sha AND v.version = ? AND v.model = ?) "
+            "WHERE v.sha = d.sha AND v.version = ? AND v.model = ?), "
+            "EXISTS (SELECT 1 FROM ocr_pages p WHERE p.sha = d.sha) "
             "FROM documents d LEFT JOIN docs c ON c.sha = d.sha AND c.version = ? "
             "ORDER BY d.name",
             (index.CHUNKER_VERSION, _key(model) if model else "", index.CHUNKER_VERSION),
@@ -505,12 +568,13 @@ class Library:
                 json.loads(warnings),
                 added,
                 0 < chunks == vectors,
+                bool(scan),
             )
-            for name, sha, status, error, pages, chunks, warnings, added, vectors in rows
+            for name, sha, status, error, pages, chunks, warnings, added, vectors, scan in rows
         ]
 
     def remove(self, name: str) -> bool:
-        """Delete a document, its chunks, vectors and PDF. History is kept."""
+        """Delete a document, its chunks, vectors, OCR text and PDF. History is kept."""
         row = self.db.execute("SELECT sha FROM documents WHERE name = ?", (name,)).fetchone()
         if not row:
             return False
@@ -518,6 +582,7 @@ class Library:
             self.db.execute("DELETE FROM documents WHERE name = ?", (name,))
             self.db.execute("DELETE FROM docs WHERE name = ?", (name,))
             self._drop(row[0])
+            self._drop_pages(row[0])
         _remove_file(self._pdf(row[0]))
         return True
 
@@ -539,6 +604,7 @@ class Library:
         stage("searching")
         started = time.perf_counter()
         settings = self.settings()
+        scans = {d.name for d in self.documents() if d.ocr}  # now: one can be removed meanwhile
         found, mode, note = self._index(question, settings.embed_model)
         result = Answer(
             question, "", [], [], [], 0.0, False, mode, self._indexing(note), "",
@@ -546,7 +612,7 @@ class Library:
         )  # fmt: skip
         if not found.chunks:
             pending = self.db.execute(
-                "SELECT 1 FROM documents WHERE status IN (?, ?, ?)", WORKING
+                f"SELECT 1 FROM documents WHERE status IN {WORKING}"
             ).fetchone()
             result.message = INDEXING if pending else EMPTY
             return result
@@ -573,6 +639,8 @@ class Library:
                 result.answer, result.citations = asked.answer, asked.citations
                 result.notices, result.retrieved = asked.notices, asked.retrieved
                 result.retried = asked.retried
+                if any(c.doc in scans for c in asked.citations):
+                    result.notices.append(answering.OCR_NOTICE)
         if reason:
             result.retrieved = found.search(question, mode=mode)
             result.message = f"{reason} {CHECK_SERVER}"
@@ -642,6 +710,7 @@ class Library:
             self._address(),
             self._max_pages(),
             self._update_check(),
+            self._get("ocr_model") or "",  # never suggested: reading a scan takes long
         )
 
     def set_settings(
@@ -652,12 +721,14 @@ class Library:
         server_url: str | None = None,
         max_pages: int | None = None,
         update_check: bool | None = None,
+        ocr_model: str | None = None,
     ) -> Settings:
         """None leaves a value as it is; "" unsets a model. Nothing is stored if one is bad.
         update_check is whether the app asks GitHub for a newer version when it starts.
 
         A new embedding model has no vectors yet, and a new page limit applies to stored
-        documents when they are read again: call process() for both.
+        documents when they are read again: call process() for both, and for a new OCR model,
+        which then reads the scans that are waiting (one refused earlier has to be added again).
         """
         # urllib would also open file: and ftp: addresses.
         if server_url is not None and not server_url.startswith(("http://", "https://")):
@@ -677,6 +748,7 @@ class Library:
         changes = {
             "chat_model": chat_model,
             "embed_model": embed_model,
+            "ocr_model": ocr_model,
             "server_url": server_url,
             "max_pages": max_pages,
             "update_check": None if update_check is None else "on" if update_check else "off",
@@ -694,16 +766,17 @@ class Library:
         try:
             reported = self._client().capabilities()  # one request for every model
         except AIError as exc:
-            return Models([], [], str(exc))
+            return Models([], [], [], str(exc))
         names = list(reported)
         return Models(
             [n for n in names if reported[n] is None or "completion" in reported[n]],
             [n for n in names if reported[n] is None or "embedding" in reported[n]],
+            [n for n in names if reported[n] is None or "image" in reported[n]],
             "",
         )
 
     def test_model(self, kind: str, model: str | None = None) -> ModelTest:
-        """Send one small request to a model ("chat" or "embed"). Never raises."""
+        """Send one small request to a model ("chat", "embed" or "ocr"). Never raises."""
         model = model or getattr(self.settings(), f"{kind}_model")
         if not model:
             return ModelTest(
@@ -717,6 +790,8 @@ class Library:
         try:
             if kind == "embed":
                 client.embed(model, ["test"])
+            elif kind == "ocr":
+                client.transcribe(model, ocr.INSTRUCTION, ocr.blank())
             else:
                 client.chat(model, [{"role": "user", "content": "Reply with OK."}])
         except AIError as exc:
@@ -823,12 +898,120 @@ class Library:
         names = [
             name
             for (name,) in self.db.execute(
-                "SELECT name FROM documents WHERE status IN (?, ?, ?) ORDER BY name", WORKING
+                f"SELECT name FROM documents WHERE status IN {WORKING} ORDER BY name"
             )
         ]
         if names:
             note = f"{note} Not searched yet, still being indexed: {', '.join(names)}.".strip()
         return note
+
+    def _read_scan(
+        self,
+        name: str,
+        sha: str,
+        cap: int,
+        progress: Progress | None,
+        stop: Callable[[], bool] | None,
+    ) -> bool:
+        """Have the OCR model read and save the pages a scan still lacks, then chunk it; False
+        if stopped before a page. Pages read by two models are never mixed in one document."""
+        path = self._pdf(sha)
+        if not self._intact(sha):
+            self._set(
+                name, "failed", f"The stored copy of {name} is missing or changed. {ADD_AGAIN}"
+            )
+            return True
+        count, model = page_count(path, cap), self._get("ocr_model") or ""
+        # A model and instruction that read every page: a document once read is not read again
+        # after a new chunker version, a new instruction or another choice of model.
+        key = self.db.execute(
+            "SELECT model, version FROM ocr_pages WHERE sha = ? AND page <= ? "
+            "GROUP BY model, version HAVING count(*) = ? "
+            "ORDER BY model = ? DESC, version DESC, max(rowid) DESC",
+            (sha, count, count, model),
+        ).fetchone()
+        if not key and not model:
+            self._ocr_waits(
+                name,
+                sha,
+                "Waiting for an OCR model. Choose one: manual-assistant settings --ocr-model "
+                "NAME (see manual-assistant models)",
+            )
+            return True
+        if not key:
+            key = (model, ocr.VERSION)
+            done = set(self._pages(sha, key))
+            missing = [page for page in range(1, count + 1) if page not in done]
+            for read, page in enumerate(missing, count - len(missing)):
+                if (stop and stop()) or self._get("ocr_model") != model:
+                    return False
+                self._ocr_waits(name, sha, "")  # a reason left by an earlier failure
+                if progress:
+                    progress(name, "ocr", read, count)
+                text = self._read_page(path, page, model)
+                with self.db:
+                    # Only if it is still waiting: another Library may have removed it.
+                    saved = self.db.execute(
+                        "INSERT OR REPLACE INTO ocr_pages SELECT ?, ?, ?, ?, ? FROM documents "
+                        "WHERE name = ? AND sha = ? AND status = 'ocr'",
+                        (sha, page, *key, text, name, sha),
+                    ).rowcount
+                if not saved:
+                    return True
+            if progress:
+                progress(name, "ocr", count, count)
+        pages = self._pages(sha, key)
+        texts = [pages[page] for page in range(1, count + 1)]
+        if not any(text is not None for text in texts):
+            with self.db:
+                self._drop_pages(sha)  # so that adding it again tries again
+            self._set(name, "failed", f"{key[0]} could not read any page of {name}. {ADD_AGAIN}")
+            return True
+        doc = read_ocr(path, name, sha, texts)
+        with self.db:
+            changed = self.db.execute(
+                "UPDATE documents SET status = 'embedding', error = '', max_pages = ? "
+                "WHERE name = ? AND sha = ? AND status = 'ocr'",
+                (cap, name, sha),
+            ).rowcount
+            if changed:
+                self._save(doc, sha)
+        return True
+
+    def _read_page(self, path: Path, page: int, model: str) -> str | None:
+        """What the model reads on a page, or None when neither of two tries gave all of it: the
+        reply was cut off (it often repeats one line then), or the page cannot be drawn."""
+        for _ in range(2):
+            try:
+                image = ocr.draw(path, page - 1)
+            except ocr.PageError:
+                continue
+            text = self._client().transcribe(model, ocr.INSTRUCTION, image)
+            if text is not None:
+                return text
+        return None
+
+    def _pages(self, sha: str, key: tuple[str, int]) -> dict[int, str | None]:
+        return dict(
+            self.db.execute(
+                "SELECT page, text FROM ocr_pages WHERE sha = ? AND model = ? AND version = ?",
+                (sha, *key),
+            )
+        )
+
+    def _has_pages(self, sha: str) -> bool:
+        return bool(self.db.execute("SELECT 1 FROM ocr_pages WHERE sha = ?", (sha,)).fetchone())
+
+    def _drop_pages(self, sha: str) -> None:
+        """Not part of _drop(): chunks are rebuilt from these pages."""
+        self.db.execute("DELETE FROM ocr_pages WHERE sha = ?", (sha,))
+
+    def _ocr_waits(self, name: str, sha: str, reason: str) -> None:
+        with self.db:
+            self.db.execute(
+                "UPDATE documents SET error = ? WHERE name = ? AND sha = ? AND status = 'ocr'",
+                (reason, name, sha),
+            )
 
     def _embed(
         self,

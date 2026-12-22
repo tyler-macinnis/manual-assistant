@@ -8,7 +8,7 @@
 {% if error %}<p class="error" role="alert">{{ error|app }}</p>{% endif %}
 
 {# Model names and test results come from llama.cpp: untrusted, so htmx ignores this form. #}
-{% macro picker(kind, label, names) %}
+{% macro picker(kind, label, names, test_label) %}
 {% set chosen = values[kind ~ "_model"] %}
 <label for="{{ kind }}_model">{{ label }}</label>
 <div class="row">
@@ -17,7 +17,7 @@
     {% for name in names %}<option value="{{ name }}"{% if name == chosen %} selected{% endif %}>{{ name }}</option>{% endfor %}
     {% if chosen and chosen not in names %}<option value="{{ chosen }}" selected>{{ chosen }}{% if not models.error %} (not offered){% endif %}</option>{% endif %}
   </select>
-  <button type="submit" class="secondary" formaction="/settings/test" name="test" value="{{ kind }}">Test {{ label|lower }}</button>
+  <button type="submit" class="secondary" formaction="/settings/test" name="test" value="{{ kind }}">Test {{ test_label }}</button>
 </div>
 {% set result = results.get(kind) %}
 {% if result and result.ok %}<p class="ok" role="status">{{ label }}: OK in {{ "%.1f"|format(result.seconds) }} s</p>
@@ -30,14 +30,16 @@
   <button type="submit" class="visually-hidden" tabindex="-1" aria-hidden="true">Save</button>
   <h2>Models</h2>
   <p class="hint">Pick from the models llama.cpp offers. Test sends one small request and saves nothing.</p>
-  {{ picker("chat", "Chat model", models.chat) }}
-  {{ picker("embed", "Embedding model", models.embed) }}
+  {{ picker("chat", "Chat model", models.chat, "chat model") }}
+  {{ picker("embed", "Embedding model", models.embed, "embedding model") }}
   <p class="hint">Vectors are kept under the embedding model's name. When that name changes, the documents are embedded again, once; search is by keyword until they are.</p>
+  {{ picker("ocr", "OCR model", models.ocr, "OCR model") }}
+  <p class="hint">Reads scanned PDFs, one page image at a time, which can take a minute or more per page. Only models that accept images are listed. With (none), a scan is refused. After choosing one, add again any scan that was refused.</p>
   <h2>llama.cpp</h2>
   {% if not models.error %}<p class="ok">llama.cpp answers at {{ setup.address }} and offers {{ (models.chat + models.embed)|unique|list|length }} models.</p>{% endif %}
   <label for="server_url">llama.cpp address</label>
   <input id="server_url" name="server_url" type="url" required value="{{ values.server_url }}">
-  <p class="hint">Both models come from this one address. The context size is set where <code>llama-server</code> starts, not here: <code>-c {{ CONTEXT_TOKENS }}</code> or more for the chat model.</p>
+  <p class="hint">All models come from this one address. The context size is set where <code>llama-server</code> starts, not here: <code>-c {{ CONTEXT_TOKENS }}</code> or more for the chat model.</p>
   <h2>Documents</h2>
   <label for="max_pages">Page limit per document (0 = no limit)</label>
   <input id="max_pages" name="max_pages" type="number" min="0" step="1" required value="{{ values.max_pages }}">

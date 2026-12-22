@@ -95,7 +95,7 @@ def test_running_headers_do_not_stretch_a_section_onto_the_next_page():
 
 
 def test_scanned_pdf_is_refused_clearly():
-    with pytest.raises(NoTextLayer, match=r"no text layer.*OCR is out of scope"):
+    with pytest.raises(NoTextLayer, match=r"scan has no text layer"):
         read_pdf(make_pdf([[], []]), "scan")
 
 

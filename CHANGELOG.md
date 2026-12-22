@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.0 - 2026-12-21
+
+- **Scanned PDFs can be read**, by a model on your llama.cpp server that accepts images. Choose
+  one as the **OCR model** in **Settings**, or with `manual-assistant settings --ocr-model
+  NAME`. None is chosen for you, and without one a scan is refused as before; the message now
+  says how to turn OCR on. Add again any scan that was refused earlier.
+- A scan is read page by page in the background, after every other document, which can take a
+  minute or more per page. Each page is saved as it is read, so a restart, a new upload or a
+  stopped server loses at most the page in progress.
+- An answer that cites a scan says that a model read the text, so that you check the value
+  against the page. The Library page marks such documents, and the source viewer says that it
+  cannot highlight them.
+- A page the model could not read in full is not indexed; the document names it in a warning.
+- A library opened by this version can no longer be opened by 0.5.1.
+
 ## 0.5.1 - 2026-12-20
 
 - Fixed: when two copies of the app (or the app and `manual-assistant add`) indexed the same

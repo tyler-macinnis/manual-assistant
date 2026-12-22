@@ -1,6 +1,6 @@
-"""Check that this install works: table reading in a spawned worker, then the app on a
-temporary folder with a stand-in model, from upload to a cited answer. It touches no data
-folder and no model server. A failure raises, so the traceback names a missing module."""
+"""Check that this install works: table reading and page drawing in spawned workers, then the
+app on a temporary folder with a stand-in model, from upload to a cited answer. It touches no
+data folder and no model server. A failure raises, so the traceback names a missing module."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import uvicorn
 
-from . import __version__, ingest
+from . import __version__, ingest, ocr
 from .index import tokenize
 from .pdfgen import make_pdf, ruled_table
 
@@ -74,6 +74,15 @@ def _spawn_check(pdf: bytes) -> None:
         tables = pool.submit(ingest._worker_tables, TABLE_PAGE).result(timeout=60)
     if ROW not in [row for table in tables for row in table]:
         raise RuntimeError(f"A spawned worker did not read the table row {ROW}: {tables}")
+
+
+def _draw_check(pdf: bytes, folder: Path) -> None:
+    """A scan is drawn with pdfium and Pillow, which nothing else in the app loads, so a build
+    without one of them would pass every other step."""
+    path = folder / "draw.pdf"
+    path.write_bytes(pdf)
+    if not ocr.draw(path, 0).startswith(b"\xff\xd8"):
+        raise RuntimeError("A page was not drawn as a JPEG.")
 
 
 def _fetch(base: str, method: str, path: str, body: bytes = b"", headers=None, status=200):
@@ -140,6 +149,7 @@ def run() -> int:
     pdf = _pdf()
     _spawn_check(pdf)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        _draw_check(pdf, Path(tmp))
         # An explicit folder, so --data and MANUAL_ASSISTANT_DATA are never opened.
         app = create_app(Path(tmp) / "data", _StandIn())
         try:

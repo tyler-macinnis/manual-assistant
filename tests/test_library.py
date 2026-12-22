@@ -337,11 +337,15 @@ def test_pickers_use_reported_capabilities(tmp_path):
             "embedder": ["embedding"],
             "unknown": None,
             "my-embed-chat": ["completion"],
+            "eyes": ["completion", "image"],
         }
     )
     lib = Library(tmp_path, fake)
     assert lib.models() == Models(
-        ["chatty", "unknown", "my-embed-chat"], ["embedder", "unknown"], ""
+        ["chatty", "unknown", "my-embed-chat", "eyes"],
+        ["embedder", "unknown"],
+        ["unknown", "eyes"],
+        "",
     )
     fake.down = True
     models = lib.models()
@@ -802,7 +806,10 @@ def test_an_upgrade_drops_vectors_saved_out_of_order_and_embeds_them_again(tmp_p
             "INSERT INTO chunk_vectors SELECT sha, version, model, 68, count, dim, data "
             "FROM chunk_vectors WHERE start = 64"
         )
-        lib.db.execute(f"PRAGMA user_version = {len(library.MIGRATIONS) - 1}")
+        # Back to before that step; the steps after it run again too.
+        lib.db.execute("DROP TABLE ocr_pages")
+        step = library.MIGRATIONS.index(library._drop_misplaced_vectors)
+        lib.db.execute(f"PRAGMA user_version = {step}")
     lib.close()
 
     lib = Library(tmp_path, FakeClient())

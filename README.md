@@ -82,6 +82,22 @@ Three things are set in `models.ini`, because the app cannot set them:
 - **Thinking.** A model that thinks before it answers takes longer to say the same thing.
   `reasoning-budget = 0` in its section turns that off.
 
+**Scanned PDFs (optional).** A scan has no text to search, so a third model has to read its
+pages. It needs a GGUF model that accepts images, with its image encoder (the `mmproj` file)
+beside it:
+
+```ini
+[qwen4-35b-a3b]
+model = C:\models\Qwen4-35B-A3B-UD-Q4_K_M.gguf
+mmproj = C:\models\mmproj-BF16.gguf
+ctx-size = 16384
+```
+
+Then choose it as the **OCR model** in **Settings**. This one read test pages of a datasheet
+well, at one to two minutes per page on a laptop with 8 GB of video memory; its file is 35 GB.
+Small models can invent table rows that are not on the page, so compare a few pages before you
+trust another one.
+
 **Coming from Ollama?** Version 0.5.0 no longer talks to Ollama. Set up llama.cpp as above,
 then choose the two models on **Settings**: they have new names. Your documents stay, and are
 embedded again, once, under the new embedding model's name.
@@ -89,11 +105,12 @@ embedded again, once, under the new embedding model's name.
 ## Use it
 
 1. **Library:** drop PDFs on the upload area. Each one is read and indexed in the background;
-   it can be asked about once it shows as ready. Scanned PDFs without a text layer are refused.
+   it can be asked about once it shows as ready. A scanned PDF needs
+   an OCR model (see above) and is read page by page, which can take hours for a long one.
 2. **Ask:** type a question and press Enter.
 3. **Check the answer:** click a citation to see the cited page with the lines it relied on
    highlighted, or **Open in the browser's viewer** for the whole PDF. A notice appears when
-   the answer cites an absolute maximum rating or a caution.
+   the answer cites an absolute maximum rating, a caution, or a page read from a scan.
 
 **History** keeps every question and answer until you clear it.
 
@@ -135,7 +152,9 @@ manual-assistant --help
 
 ## Limitations
 
-- Scanned PDFs are not read: there is no OCR.
+- A scanned PDF is read by a model, which can misread a value: check it against the page. The
+  cited lines cannot be highlighted on a scan.
+- In a PDF that mixes scanned pages with text pages, the scanned ones are not read.
 - Ruled tables with a "Table N." caption are read row by row; other tables and diagrams are
   read as loose text, so that is where wrong answers are most likely.
 - Revision-history and contents pages are not indexed.

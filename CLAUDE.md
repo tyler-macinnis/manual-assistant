@@ -32,6 +32,7 @@ manual-assistant ask "question"
 manual-assistant settings --max-pages N   # pages read per PDF; 0 = no limit (the default)
 python scripts/benchmark.py           # times 2,000 pages in a temp folder; no model server
 manual-assistant settings --chat-model qwen2.5-7b   # "none" unsets a model
+manual-assistant settings --ocr-model qwen4-35b-a3b # reads scans; must accept images
 manual-assistant settings --server-url URL          # where llama-server answers
 manual-assistant settings --update-check off        # no update check at start
 manual-assistant selftest             # the app from upload to cited answer, stand-in model
@@ -49,13 +50,15 @@ python evals/run_evals.py report                 # rewrites evals/results.md and
 
 ## Architecture
 
-One pipeline, five modules in `manual_assistant/`:
+One pipeline, six modules in `manual_assistant/`:
 
 1. `ingest.py`: PDF bytes to `Chunk`s. Section boundaries come from the PDF outline, else from
    heading-like lines, else fixed-size overlapping splits. Contents and revision-history pages
    are dropped on purpose. Tables are read with pdfplumber in `spawn` worker processes and
    merged into pypdf's text: inside a table the cells come from pdfplumber, every other line
-   stays pypdf's. `_split` repeats a table's caption and header on every piece.
+   stays pypdf's. `_split` repeats a table's caption and header on every piece. `read_pdf` raises
+   `NoTextLayer` for a scan; `read_ocr` chunks one from the text a model read on each page, and
+   both end in `_document`.
 2. `index.py`: `Index` does BM25 keyword search, embedding search and their fusion. BM25 is pure
    Python; embedding search is numpy. `Cache` is the SQLite file that stores chunks per PDF and
    vectors per PDF and embedding model.
@@ -63,17 +66,22 @@ One pipeline, five modules in `manual_assistant/`:
    cited chunk id was actually retrieved. One retry, then the fixed `NOT_FOUND` answer.
 4. `client.py`: the `LLMClient` protocol and `LlamaCppClient`, which speaks the OpenAI API
    that `llama-server` serves (standard library `urllib` only). A request cannot set the
-   context size or turn thinking off: both are the server's (`models.ini`). `capabilities`
-   reads `--embeddings` from the arguments `llama-server` lists for each model.
+   context size, and `chat` leaves thinking to the server too (`models.ini`). `capabilities`
+   reads `--embeddings` from the arguments `llama-server` lists for each model, and "image" from
+   its input modalities (a model that does not say is offered). `transcribe` sends a page image
+   with thinking off, and returns None for a reply cut off at the token limit.
 5. `library.py`: `Library` owns the per-user data folder (`%LOCALAPPDATA%\manual-assistant` on
    Windows): `library.sqlite` with `PRAGMA user_version` migrations, the PDFs stored by
    SHA-256, the settings and the question history. `add` reads a PDF; `process()` is the only
    place documents are re-read or embedded; `search` and `ask` never embed documents.
-   Statuses are queued, reading, embedding, ready and failed. `chunk_vectors` is saved batch by
+   Statuses are queued, reading, ocr, embedding, ready and failed. `chunk_vectors` is saved batch by
    batch, keyed by sha, chunker version, `model|prefix` and the first chunk of the batch, so
    an interrupted embedding resumes. The in-memory `Index` per model is cached and keyed from
    SQLite, read in one snapshot because the indexer commits batches meanwhile. Before a
    migration `library.sqlite` is copied to `backups/` (the newest `BACKUPS` = 3 are kept).
+6. `ocr.py`: `draw()` renders one page of a scan as a JPEG with pdfium, in a process of its own;
+   `INSTRUCTION` is what the model is asked, and `VERSION` its version. `process()` reads scans
+   last, page by page, into `ocr_pages`.
 
 Front ends reach the documents, models, settings and history only through `Library`; helpers such
 as `excerpt()` and `doc_name()` they import directly. They are `manual_assistant/__main__.py`
@@ -85,8 +93,8 @@ as `excerpt()` and `doc_name()` they import directly. They are `manual_assistant
 - `core.py`: `Guard`, the outermost ASGI layer (Host, method, Origin, size, the CSRF header on
   uploads, and the security headers with `CSP`); `check_csrf`, the app-wide dependency for
   urlencoded forms; the Jinja templates; `Indexer`, one thread that adds, removes and embeds
-  in order (`remove()` and `stop()` cut embedding at the next batch); `setup_state()` for the
-  first-run panel.
+  in order (any new job, and `stop()`, cut embedding at the next batch and OCR at the next
+  page); `setup_state()` for the first-run panel.
 - `ask_page.py` (Ask, polled job stages, History), `library_page.py` (upload, streamed to
   `uploads/` under random names; status, remove, the PDF route), `settings_page.py` (model
   pickers with Test).
@@ -104,9 +112,9 @@ lists, `install()` starts it silently, and `kind()` says whether this copy is "i
 "portable" (the bare exe) or "source".
 
 Also in the package: `selftest.py` (`manual-assistant selftest`: a table read in a spawned
-worker, then the app on a temporary folder with a built-in stand-in model, from upload to a
-cited answer; it opens no data folder), and `pdfgen.py`, which builds small PDFs in memory for
-the self-test and the tests. `__init__.py` holds `__version__`.
+worker, a page drawn in another, then the app on a temporary folder with a built-in stand-in
+model, from upload to a cited answer; it opens no data folder), and `pdfgen.py`, which builds
+small PDFs in memory for the self-test and the tests. `__init__.py` holds `__version__`.
 
 Packaging: `packaging/launch.py` is the exe's entry point (a double-click runs `serve`; on an
 error it waits for Enter), `packaging/manual-assistant.spec` the PyInstaller build,
@@ -151,6 +159,11 @@ covers every new path: streaming, partial output and API responses carry model t
   autoescape and `hx-disable` do for the pages, and give the surface a test like
   `tests/test_web_hostile.py` that feeds it hostile text. The viewer page is in that file.
 
+**Text read by OCR is model output that becomes document text.** It takes the same `_defuse` and
+`hx-disable` paths as PDF text, and an answer that cites it carries `OCR_NOTICE`, which
+`Library.ask` adds. `Chunk` has no OCR field on purpose: `tests/test_chunk_reference.py` compares
+every field. Page images go only to the llama.cpp address in Settings.
+
 **The source viewer is kept apart.** It runs under `VIEWER_CSP` (sandbox `allow-scripts
 allow-same-origin`, `connect-src` only `/pdf`, `form-action 'none'`), with no CSRF token and no
 htmx on the page. Every `/static/` response carries `STATIC_CSP` (`default-src 'none'`), so the
@@ -185,7 +198,9 @@ the code that upgrades an existing data folder by itself or rebuilds it automati
 never has to delete anything. A schema change to `library.sqlite` is a new step appended to
 `MIGRATIONS`; old steps are never edited. The same file under two names is refused. Re-chunking from
 the stored PDFs after a `CHUNKER_VERSION` bump is automatic in the app; on the command line,
-`manual-assistant add` with no files does it.
+`manual-assistant add` with no files does it. A scan is re-chunked from `ocr_pages`, never read
+again; `_drop()` therefore leaves those pages alone, and `_drop_pages()` deletes them when the
+document is removed or replaced.
 
 **Upgrades keep the library.** `migrate()` backs up `library.sqlite` to `backups/` before the first
 pending step, and refuses to migrate when the backup fails. `tests/format1_folder/` is the old
@@ -210,15 +225,17 @@ its pin, because the expected page numbers belong to the pinned revision.
 `if __name__ == "__main__":` guard, and a frozen build must call
 `multiprocessing.freeze_support()`: `packaging/launch.py` does, first thing. Without it a frozen
 worker fails silently and ingest reads the tables in-process, so the self-test spawns a worker
-itself and requires its table row; keep that check.
+itself and requires its table row; keep that check. `ocr.draw()` has no in-process fallback: a
+pdfium crash would take the app down again at every start.
 The chunk reference test pins `tables=False`, and the table-free PDFs are checked with
 `tables=True`.
 
-**Dependencies.** numpy and pdfplumber are core. pdfplumber is pinned `<0.12`, with a pdfminer.six
-floor of 20251107. A new dependency is allowed when its pull request says why it is needed and its
-license permits MIT distribution. Vendored JavaScript counts, and the app serves it itself, never
-from a CDN. Anything heavy (an ML runtime, or a system binary such as Tesseract) is an optional
-extra. Playwright is dev-only: it runs the browser test.
+**Dependencies.** numpy, pdfplumber, pypdfium2 and Pillow are core (the last two draw scans).
+pdfplumber is pinned `<0.12`, with a pdfminer.six floor of 20251107. A new dependency is allowed
+when its pull request says why it is needed and its license permits MIT distribution. Vendored
+JavaScript counts, and the app serves it itself, never from a CDN. Anything heavy (an ML runtime,
+or a system binary such as Tesseract) is an optional extra. Playwright is dev-only: it runs the
+browser test.
 
 **Localhost only.** Every server the app starts binds to `127.0.0.1`: `serve` takes its socket from
 `bind_local()` and has no host option. A page on any site can still send requests to it, so `Guard`
