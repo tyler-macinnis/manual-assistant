@@ -35,7 +35,9 @@ def source(request: Request, answer_id: Id, n: Id) -> Response:
         except LibraryError:
             text = "That document is not in the library. Add it again on the Library page."
             return PlainTextResponse(text, 404)
-    response = render(request, "viewer.html", c=cited, passage=excerpt(cited, answer.answer))
+        scan = any(d.name == cited.doc and d.ocr for d in lib.documents())
+    passage = excerpt(cited, answer.answer)
+    response = render(request, "viewer.html", c=cited, passage=passage, scan=scan)
     response.headers["content-security-policy"] = core.VIEWER_CSP.format(
         host=request.headers["host"]
     )

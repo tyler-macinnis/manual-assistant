@@ -16,6 +16,12 @@ Every PDF is treated as hostile input. It is parsed by:
   pdfminer.six has a floor of 20251107. They usually run in spawned worker processes so reading
   is faster; PDFs of 16 pages or fewer, and pages whose worker failed, are parsed in the app's
   own process. The workers run as you, with your rights, and are **not a sandbox**.
+- **pdfium**, through pypdfium2, for scanned PDFs only, and only when an OCR model is chosen. It
+  draws each page as an image for the model. pdfium is native code, so a flaw in it is more
+  serious than one in the Python parsers. Each page is drawn in a process of its own, so a crash
+  there costs that page and not the app, but that process runs as you, with your rights, and is
+  **not a sandbox**. The image is capped at 4,000 pixels on its longest side, whatever size the
+  page claims; pictures inside the PDF are still decoded at their own size.
 - **PDF.js** (6.5.438, vendored and served by the app), in the browser, to show a cited page:
   - Its worker, which parses the PDF, is served with `default-src 'none'`, so it can fetch
     nothing. Every file under `/static/` gets that policy.
@@ -29,7 +35,8 @@ Every PDF is treated as hostile input. It is parsed by:
     `vendor.json`, the eval and scripting greps in `tests/test_web_core.py`, the text-span count
     guard in `viewer.js`, and the browser test.
 
-Text from a PDF, from the model and from llama.cpp is escaped on every surface: Jinja autoescape
+The text a model reads from a scan is as untrusted as the text of a PDF, and takes the same
+paths. Text from a PDF, from the model and from llama.cpp is escaped on every surface: Jinja autoescape
 on the pages, inside `hx-disable` containers so htmx ignores any attribute in it; control
 characters dropped on the command line. `tests/test_web_hostile.py` feeds the pages hostile
 text.
@@ -64,7 +71,8 @@ A valid citation is still not a correct reading, so check the cited page.
     which redirects to GitHub's file host. See "Updates" below.
   - These two requests use the system's proxy settings and follow redirects only to `https`.
 - **A remote llama.cpp address receives your document text**: the retrieved passages go to it
-  with every question, and the documents' text when they are embedded. The default is
+  with every question, the documents' text when they are embedded, and an image of every page
+  of a scan when an OCR model is chosen. The default is
   `http://127.0.0.1:8080`, this computer.
 - **`llama-server` is a separate program with its own exposure.** By default it listens on
   127.0.0.1 only, with no API key, and answers any program on this computer. Do not start it
@@ -82,7 +90,8 @@ Everything is in the data folder: `%LOCALAPPDATA%\manual-assistant` on Windows,
 `~/Library/Application Support/manual-assistant` on macOS, `~/.local/share/manual-assistant`
 on Linux, or the folder `MANUAL_ASSISTANT_DATA` or `--data` names.
 
-- `library.sqlite`: the documents' text in chunks, their vectors, the settings (models, llama.cpp
+- `library.sqlite`: the documents' text in chunks, the text read from each page of a scan, their
+  vectors, the settings (models, llama.cpp
   address, page limit, the update check) and **every question and answer**,
   with the passages cited, until you clear History.
 - `pdfs/`: each PDF as added, named by its SHA-256.
@@ -95,7 +104,7 @@ on Linux, or the folder `MANUAL_ASSISTANT_DATA` or `--data` names.
   later start.
 
 Nothing is encrypted; anyone who can read the folder can read your documents and questions.
-Removing a document deletes its PDF, chunks and vectors, but History keeps the answers that
+Removing a document deletes its PDF, chunks, vectors and OCR text, but History keeps the answers that
 quote it. Uninstalling the app leaves the folder; delete it to remove the library.
 
 ## The Windows installer and exe

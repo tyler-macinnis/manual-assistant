@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import urllib.error
 import urllib.request
@@ -18,6 +19,10 @@ DEFAULT_CHAT_MODEL = "qwen2.5-7b"
 LIST_TIMEOUT = 5.0
 EMBED_TIMEOUT = 300.0  # the first batch also loads the model
 CHAT_TIMEOUT = 300.0
+OCR_TIMEOUT = 1800.0  # a dense page on a slow computer
+# The longest transcription of one page, about four times a dense one: a model that repeats
+# itself stops here, and the reply counts as cut off.
+OCR_TOKENS = 8192
 # What the pages tell the user to start llama-server with (-c): a request cannot set it, and
 # the question with its retrieved excerpts needs this much.
 CONTEXT_TOKENS = 8192
@@ -44,8 +49,8 @@ class LLMClient(Protocol):
     def list_models(self) -> list[str]: ...
 
     def capabilities(self) -> dict[str, list[str] | None]:
-        """Each offered model and what it can do ("completion", "embedding"), or None if not
-        reported."""
+        """Each offered model and what it can do ("completion", "embedding", and "image" when it
+        accepts images or does not say), or None if nothing is reported."""
         ...
 
     def embed(self, model: str, texts: list[str]) -> list[list[float]]: ...
@@ -59,12 +64,16 @@ class LLMClient(Protocol):
         """The assistant's reply text. response_format is a JSON schema."""
         ...
 
+    def transcribe(self, model: str, instruction: str, jpeg: bytes) -> str | None:
+        """The text the model reads in an image, or None if its reply was cut off."""
+        ...
+
 
 class LlamaCppClient:
     """llama.cpp's llama-server, through the OpenAI API it serves.
 
     The server fixes its context size when it starts, and whether a model thinks before it
-    answers is the server's setting too: this client sends neither.
+    answers a question is the server's setting too: chat() sends neither.
     """
 
     def __init__(self, base_url: str = SERVER_URL) -> None:
@@ -77,15 +86,22 @@ class LlamaCppClient:
         # The API has no field for this. A llama-server that serves several models lists how
         # it starts each one, and --embeddings makes a model answer embedding requests only
         # (asked to chat, it replies with noise, not an error). A server that lists no
-        # arguments gets None, and both pickers offer the model.
+        # arguments leaves it open, and both pickers offer the model. Which inputs a model
+        # accepts has a field; when it is missing, the OCR picker offers the model too.
         found: dict[str, list[str] | None] = {}
         for listed in self._models():
             status = listed.get("status")
             args = status.get("args") if isinstance(status, dict) else None
+            about = listed.get("architecture")
+            inputs = about.get("input_modalities") if isinstance(about, dict) else None
             can = None
             if isinstance(args, list):
                 embeds = "--embeddings" in args or "--embedding" in args
                 can = ["embedding"] if embeds else ["completion"]
+            elif isinstance(inputs, list):
+                can = ["completion", "embedding"]
+            if can and "completion" in can and (not isinstance(inputs, list) or "image" in inputs):
+                can.append("image")
             found.setdefault(listed["id"], can)
         return found
 
@@ -124,10 +140,33 @@ class LlamaCppClient:
                 "type": "json_schema",
                 "json_schema": {"name": "answer", "strict": True, "schema": response_format},
             }
-        data = self._request("/v1/chat/completions", payload, CHAT_TIMEOUT)
+        return self._reply(payload, CHAT_TIMEOUT)[0]
+
+    def transcribe(self, model: str, instruction: str, jpeg: bytes) -> str | None:
+        url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+        content = [
+            {"type": "text", "text": instruction},
+            {"type": "image_url", "image_url": {"url": url}},
+        ]
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": content}],
+            "stream": False,
+            "temperature": 0,
+            "max_tokens": OCR_TOKENS,
+            # Thinking would use up the reply; a model without the switch ignores this.
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        text, finish = self._reply(payload, OCR_TIMEOUT)
+        return None if finish == "length" else text
+
+    def _reply(self, payload: dict[str, Any], timeout: float) -> tuple[str, Any]:
+        """The reply's text and why it ended ("length" when it was cut off)."""
+        data = self._request("/v1/chat/completions", payload, timeout)
         try:
-            return str(data["choices"][0]["message"]["content"] or "")
-        except (KeyError, IndexError, TypeError):
+            choice = data["choices"][0]
+            return str(choice["message"]["content"] or ""), choice.get("finish_reason")
+        except (KeyError, IndexError, TypeError, AttributeError):
             raise AIError("llama.cpp returned an unexpected chat response") from None
 
     def _request(self, path: str, payload: dict[str, Any] | None, timeout: float) -> dict:

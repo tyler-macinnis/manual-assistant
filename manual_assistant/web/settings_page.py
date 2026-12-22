@@ -1,4 +1,4 @@
-"""Settings: the two model pickers with Test, the llama.cpp address, the page limit and
+"""Settings: the three model pickers with Test, the llama.cpp address, the page limit and
 where the data lives."""
 
 from __future__ import annotations
@@ -16,11 +16,14 @@ router = APIRouter()
 Field = Annotated[str, Form()]
 
 
-def _values(chat_model, embed_model, server_url, max_pages, update_check) -> dict[str, str | bool]:
+def _values(
+    chat_model, embed_model, ocr_model, server_url, max_pages, update_check
+) -> dict[str, str | bool]:
     """The form's values: stored ones, or as typed so a refused save keeps them."""
     return {
         "chat_model": chat_model,
         "embed_model": embed_model,
+        "ocr_model": ocr_model,
         "server_url": server_url,
         "max_pages": str(max_pages),
         "update_check": bool(update_check),  # a checkbox: "on" when ticked, absent when not
@@ -63,6 +66,7 @@ def settings(request: Request, saved: str = "", checked: str = "") -> Response:
         values = _values(
             current.chat_model,
             current.embed_model,
+            current.ocr_model,
             current.server_url,
             current.max_pages,
             current.update_check,
@@ -77,10 +81,11 @@ def save(
     server_url: Field = "",
     chat_model: Field = "",
     embed_model: Field = "",
+    ocr_model: Field = "",
     max_pages: Field = "",
     update_check: Field = "",
 ) -> Response:
-    values = _values(chat_model, embed_model, server_url, max_pages, update_check)
+    values = _values(chat_model, embed_model, ocr_model, server_url, max_pages, update_check)
     # Not a number: set_settings refuses it with the message that names the fix.
     pages = _number(max_pages)
     with locked(request) as lib:
@@ -92,13 +97,15 @@ def save(
             lib.set_settings(
                 chat_model=chat,
                 embed_model=embed,
+                ocr_model=ocr_model,
                 server_url=server_url,
                 max_pages=pages,
                 update_check=bool(update_check),
             )
         except LibraryError as exc:
             return _page(request, lib, values, 400, error=str(exc))
-    # A new embedding model needs its vectors; a new page limit re-reads stored documents.
+    # A new embedding model needs its vectors; a new page limit re-reads stored documents; a
+    # new OCR model reads the scans that wait for one.
     request.app.state.indexer.process()
     return RedirectResponse("/settings?saved=1", 303)
 
@@ -110,21 +117,22 @@ def try_model(
     server_url: Field = "",
     chat_model: Field = "",
     embed_model: Field = "",
+    ocr_model: Field = "",
     max_pages: Field = "",
     update_check: Field = "",
 ) -> Response:
     """One small request to the model picked in the form, which is not saved."""
-    values = _values(chat_model, embed_model, server_url, max_pages, update_check)
-    if test not in ("chat", "embed"):
+    values = _values(chat_model, embed_model, ocr_model, server_url, max_pages, update_check)
+    if test not in ("chat", "embed", "ocr"):
         raise HTTPException(400, "Reload this page and try again.")
     model = values[f"{test}_model"]
-    word = {"chat": "chat", "embed": "embedding"}[test]
+    word = {"chat": "a chat", "embed": "an embedding", "ocr": "an OCR"}[test]
     # shortcut: the request lock is held during the model call, so other tabs wait for it;
     # give Test its own Library if that is ever slow enough to notice.
     with locked(request) as lib:
         result = (
             lib.test_model(test, model)
             if model
-            else ModelTest(False, 0.0, f"Choose a {word} model first, then Test.")
+            else ModelTest(False, 0.0, f"Choose {word} model first, then Test.")
         )
         return _page(request, lib, values, results={test: result})

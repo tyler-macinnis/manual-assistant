@@ -1,14 +1,14 @@
 {% extends "base.html" %}
 {# A citation's page. No htmx and no CSRF token here: this page runs PDF.js on an untrusted
    PDF. viewer.js reads the passage and the PDF's address from what is shown; the data
-   attributes hold only page numbers. #}
+   attributes hold only page numbers, and data-scan when a model read the text from a scan. #}
 {% block title %}Source - Manual assistant{% endblock %}
 {% block scripts %}<script type="module" src="/static/viewer.js"></script>{% endblock %}
 {% block icon %}{% endblock %}{# VIEWER_CSP allows no images #}
 {% block body_attrs %}{% endblock %}
 {% block update %}{% endblock %}{# its Update button is a form with the token #}
 {% block content %}
-<div id="viewer" hx-disable data-first="{{ c.page_start|int }}" data-last="{{ c.page_end|int }}">
+<div id="viewer" hx-disable data-first="{{ c.page_start|int }}" data-last="{{ c.page_end|int }}"{% if scan %} data-scan{% endif %}>
   <h1>{{ c.citation }}</h1>
   <pre class="excerpt" id="passage">{{ passage }}</pre>
   <p id="status" role="status">Loading page {{ c.page_start|int }}.</p>

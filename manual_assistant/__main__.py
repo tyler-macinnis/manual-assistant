@@ -87,6 +87,9 @@ def _parser() -> argparse.ArgumentParser:
     settings = commands.add_parser("settings", help="show or change the settings")
     settings.add_argument("--chat-model", metavar="M", help='"none" unsets it')
     settings.add_argument("--embed-model", metavar="M", help='"none" unsets it')
+    settings.add_argument(
+        "--ocr-model", metavar="M", help='reads scanned PDFs; must accept images; "none" unsets it'
+    )
     settings.add_argument("--server-url", metavar="URL", help="where llama-server answers")
     settings.add_argument("--max-pages", type=int, metavar="N", help="pages read per PDF; 0 = all")
     settings.add_argument(
@@ -154,7 +157,8 @@ def _run(lib: Library, args: argparse.Namespace) -> int:
         for d in docs:
             status = f"{d.status}: {d.error}" if d.error else d.status
             vectors = "yes" if d.embedded else "no"
-            say(f"{d.name}  {status}  {d.pages} pages, {d.chunks} chunks, vectors: {vectors}")
+            scan = ", read by OCR" if d.ocr else ""
+            say(f"{d.name}  {status}  {d.pages} pages, {d.chunks} chunks, vectors: {vectors}{scan}")
         return 0
 
     if args.command == "remove":
@@ -206,6 +210,7 @@ def _settings(lib: Library, args: argparse.Namespace) -> int:
     changes = {
         "chat_model": args.chat_model,
         "embed_model": args.embed_model,
+        "ocr_model": args.ocr_model,
         "server_url": args.server_url,
         "max_pages": args.max_pages,
         "update_check": args.update_check and args.update_check == "on",
@@ -213,11 +218,14 @@ def _settings(lib: Library, args: argparse.Namespace) -> int:
     if any(v is not None for v in changes.values()):
         lib.set_settings(**{k: "" if v == "none" else v for k, v in changes.items()})
         if any(v is not None for k, v in changes.items() if k != "update_check"):
-            _process(lib)  # a new embedding model needs vectors; a new page limit, a new reading
+            # A new embedding model needs vectors; a new page limit, a new reading; and a new
+            # OCR model reads the scans that wait for one.
+            _process(lib)
     s = lib.settings()
     say(f"Data folder: {lib.data}")
     say(f"Chat model: {s.chat_model or '(none)'}")
     say(f"Embedding model: {s.embed_model or '(none)'}")
+    say(f"OCR model: {s.ocr_model or '(none)'}")
     say(f"llama.cpp: {s.server_url}")
     # A request cannot set it, so there is no setting: say where it is set.
     say(f"Context: set when llama-server starts (-c {CONTEXT_TOKENS} or more)")
@@ -243,7 +251,10 @@ def _add(lib: Library, files: list[str]) -> int:
         added += 1
         old = before.get(info.name)
         word = "added" if old is None else "unchanged" if old == info.sha256 else "replaced"
-        say(f"{info.name}: {word}, {info.pages} pages, {info.chunks} chunks")
+        if info.status == "ocr":
+            say(f"{info.name}: {word}, a scan: the OCR model reads it now, page by page")
+        else:
+            say(f"{info.name}: {word}, {info.pages} pages, {info.chunks} chunks")
         for warning in info.warnings:
             say(f"  note: {warning}")
     if not added:
@@ -265,17 +276,21 @@ def _models(lib: Library, test: bool) -> int:
     for title, names, current in (
         ("Chat models", found.chat, chosen.chat_model),
         ("Embedding models", found.embed, chosen.embed_model),
+        ("OCR models", found.ocr, chosen.ocr_model),
     ):
         say(f"{title}:")
         for name in names:
             say(f"  {name}{'  (chosen)' if name == current else ''}")
         if not names:
             say("  none (start llama-server with its models: see the README)")
-    say("Choose with: manual-assistant settings --chat-model M --embed-model M")
+    say("Choose with: manual-assistant settings --chat-model M --embed-model M --ocr-model M")
     if not test:
         return 0
     code = 0
-    for kind, model in (("chat", chosen.chat_model), ("embed", chosen.embed_model)):
+    kinds = [("chat", chosen.chat_model), ("embed", chosen.embed_model)]
+    if chosen.ocr_model:  # optional, so none is not a failure
+        kinds.append(("ocr", chosen.ocr_model))
+    for kind, model in kinds:
         result = lib.test_model(kind)
         if result.ok:
             say(f"{kind} model {model}: ok in {result.seconds:.1f} s")

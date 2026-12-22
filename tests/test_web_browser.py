@@ -8,7 +8,7 @@ import pytest
 
 from manual_assistant.pdfgen import make_pdf, ruled_table
 
-from .fakes import FakeClient
+from .fakes import FakeClient, make_scan
 from .web import add_doc, live, make_app
 
 try:
@@ -164,6 +164,23 @@ def test_a_passage_not_on_the_page_is_shown_without_a_highlight(tmp_path, contex
             assert viewer.text_content("#passage") == GONE
             assert viewer.query_selector(".textLayer span")  # the page was still drawn
             assert viewer.get_attribute("#plain", "href") == "/pdf?name=prose#page=2"
+            assert violations(context, viewer) == []
+
+
+def test_a_scan_is_drawn_and_said_to_have_no_highlight(tmp_path, context):
+    answer = "The maximum supply voltage is 24 V."
+    reply = json.dumps({"answer": answer, "chunk_ids": ["scan:0"]})
+    with make_app(tmp_path, FakeClient([reply], scans={1: "Ratings", 2: answer})) as app:
+        app.state.lib.set_settings(chat_model="fake-chat", ocr_model="eyes")
+        add_doc(app, "scan", make_scan(2))
+        with live(app) as base:
+            viewer = open_source(context, cite(context, base, answer))
+            assert viewer.get_attribute("#viewer", "data-done") == "scan"
+            said = viewer.text_content("#status")
+            assert said.startswith("Page 1 is a scan") and "Open in the browser's viewer" in said
+            assert said.endswith("The cited text runs on to page 2.")
+            assert viewer.query_selector("#page canvas")
+            assert viewer.text_content("#passage") == f"Ratings\n{answer}"
             assert violations(context, viewer) == []
 
 

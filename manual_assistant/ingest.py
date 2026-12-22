@@ -96,7 +96,7 @@ def read_pdf(
     pages when that is above 0. With tables, ruled tables on pages with a "Table N." caption
     are read with pdfplumber, one row per line; pypdf reads all other text.
 
-    Raises NoTextLayer for a scan and ValueError for a file pypdf cannot read.
+    Raises NoTextLayer for a scan (see read_ocr) and ValueError for a file pypdf cannot read.
     """
     pool: ProcessPoolExecutor | None = None
     pending: dict[int, Future | None] = {}  # page index -> its tables; None: find them here
@@ -110,8 +110,7 @@ def read_pdf(
                 with open(source, "rb") as file:
                     sha = hashlib.file_digest(file, "sha256").hexdigest()
                 reader = PdfReader(source)
-            total = len(reader.pages)
-            count = min(total, max_pages) if max_pages > 0 else total
+            count = _count(reader, max_pages)
             pages = []
             for i in range(count):
                 pages.append(reader.pages[i].extract_text() or "")
@@ -131,13 +130,10 @@ def read_pdf(
         except Exception as exc:  # pypdf raises many types for damaged or encrypted files
             raise ValueError(f"{name} could not be read as a PDF: {exc}") from exc
 
-        warnings = []
-        if count < total:
-            warnings.append(f"{name} has {total} pages; only the first {count} were indexed.")
+        warnings = _limited(reader, name, count)
         if sum(len(p.strip()) for p in pages) < 20 * len(pages):
             raise NoTextLayer(
-                f"{name} has no text layer (it looks like a scan), so it cannot be "
-                "indexed. OCR is out of scope."
+                f"{name} has no text layer (it looks like a scan), so its text cannot be read."
             )
         found, errors = _find_tables(source, pool, queue, pending)
     finally:
@@ -155,6 +151,53 @@ def read_pdf(
     page_tables: dict[int, list[Table]] = {}  # page number -> its tables as merged
     for i, raw in sorted(found.items()):
         merged[i], page_tables[i + 1] = _merge(pages[i], raw)
+    return _document(reader, name, sha, pages, merged, page_tables, warnings)
+
+
+def page_count(source: Path, max_pages: int = 0) -> int:
+    """How many pages of a PDF are to be read under the page limit."""
+    return _count(PdfReader(source), max_pages)
+
+
+def read_ocr(source: Path, name: str, sha: str, texts: list[str | None]) -> Document:
+    """Split a scan into chunks, given the text a model read on each of its pages; None is a
+    page it could not read. The PDF is opened for its outline only."""
+    reader = PdfReader(source)
+    warnings = _limited(reader, name, len(texts))
+    if missed := [str(i) for i, text in enumerate(texts, 1) if text is None]:
+        warnings.append(
+            f"OCR could not read page(s) {', '.join(missed)} of {name}, so what they say is not "
+            "searched. To try again, remove it and add it again."
+        )
+    pages = [text or "" for text in texts]
+    read = [_ocr_tables(text) for text in pages]
+    page_tables = {number: tables for number, (_, tables) in enumerate(read, 1) if tables}
+    return _document(reader, name, sha, pages, [text for text, _ in read], page_tables, warnings)
+
+
+def _count(reader: PdfReader, max_pages: int) -> int:
+    total = len(reader.pages)
+    return min(total, max_pages) if max_pages > 0 else total
+
+
+def _limited(reader: PdfReader, name: str, count: int) -> list[str]:
+    total = len(reader.pages)
+    if count == total:
+        return []
+    return [f"{name} has {total} pages; only the first {count} were indexed."]
+
+
+def _document(
+    reader: PdfReader,
+    name: str,
+    sha: str,
+    pages: list[str],
+    merged: list[str],
+    page_tables: dict[int, list[Table]],
+    warnings: list[str],
+) -> Document:
+    """The chunks of the pages' text, however it was read. `merged` is the pages with their
+    tables, one row per line; page_tables holds those tables by page number."""
     keep = {
         (page, line)
         for page, merged_tables in page_tables.items()
@@ -205,7 +248,7 @@ def read_pdf(
                     text="\n".join(text for _, text in part),
                 )
             )
-    return Document(name, sha, count, chunks, warnings)
+    return Document(name, sha, len(pages), chunks, warnings)
 
 
 def _body_lines(
@@ -405,6 +448,91 @@ def _header(rows: list[list[str | None]]) -> tuple[str, list[str]]:
         rest = rest[1:]
     # Stripped as the page's lines are, or an empty first or last cell leaves a space.
     return " | ".join(top).strip(), [" | ".join(_cell(c) for c in row).strip() for row in rest]
+
+
+def _cells(line: str) -> list[str]:
+    """The cells of a transcribed table row; an empty one at either end has lost its space."""
+    return [cell.strip() for cell in re.split(r"\s\|(?=\s)", f" {line} ")]
+
+
+def _ocr_tables(text: str) -> tuple[str, list[Table]]:
+    """A transcribed page and its tables: a "Table N." caption followed by " | " rows. A header
+    of two rows is joined into one line, as _header does for pdfplumber's tables.
+
+    Up to two lines may stand between the caption and the rows: a caption that wraps, or a
+    heading over several columns that the model wrote once, on its own.
+    """
+    stripped = [line.strip() for line in text.splitlines()]
+    lines = [line for line in stripped if line]
+    after_blank = [not before for before, line in pairwise(["", *stripped]) if line]
+    tables: list[Table] = []
+    out: list[str] = []
+    caption, gap = "", 0
+    i = 0
+    while i < len(lines):
+        if len(_cells(lines[i])) == 1:
+            if CAPTION.match(lines[i]):
+                caption, gap = lines[i], 0
+            else:
+                gap += 1
+            out.append(lines[i])
+            i += 1
+            continue
+        # The rows, and the lines without a cell border among them: parts of a cell.
+        end = last = i
+        while end < len(lines) and not CAPTION.match(lines[end]):
+            if len(_cells(lines[end])) > 1:
+                last = end
+            elif after_blank[end]:
+                break
+            end += 1
+        end = last + 1
+        rows = _whole_rows(lines[i:end])
+        cells = [_cells(row) for row in rows]
+        # A page footer with a " | " in it can follow the last row: it has other cells.
+        size = len(rows) - (len(cells[-1]) != max(map(len, cells)))
+        if caption and gap <= 2 and size > 1:
+            head = 2 if size > 2 and _two_row_header(cells[0], cells[1]) else 1
+            header = rows[0]
+            if head == 2:
+                pairs = zip(cells[0], cells[1], strict=True)
+                header = " | ".join(a if a == b else f"{a} {b}".strip() for a, b in pairs).strip()
+            tables.append((caption, header, rows[head:size]))
+            out += [header, *rows[head:]]
+        else:
+            out += lines[i:end]
+        caption, i = "", end
+    return "\n".join(out), tables
+
+
+def _whole_rows(lines: list[str]) -> list[str]:
+    """The rows of a transcribed table, one line each. A cell of several lines breaks its row:
+    a row that is short of cells takes the lines after it when that makes it exactly whole."""
+    counts = [len(_cells(line)) for line in lines]
+    width = max(counts)
+    rows: list[str] = []
+    i = 0
+    while i < len(lines):
+        end, cells = i + 1, counts[i]
+        # The first and last cells that meet at a line break are one cell. Eight lines at most,
+        # so a long run of broken rows stays cheap.
+        while 1 < cells < width and end < min(len(lines), i + 8):
+            cells += counts[end] - 1
+            end += 1
+        if cells != width:
+            end = i + 1
+        rows.append(" ".join(lines[i:end]))
+        i = end
+    return rows
+
+
+def _two_row_header(top: list[str], second: list[str]) -> bool:
+    """A cell that spans is repeated: beside itself in the top row when it spans columns, below
+    itself when it spans both rows. A header of one row has neither."""
+    if len(top) != len(second):
+        return False
+    repeats = [*pairwise(top), *zip(top, second, strict=True)]
+    return any(a == b and _norm(a) for a, b in repeats)
 
 
 def _table_heads(lines: list[Line], tables: dict[int, list[Table]]) -> dict[int, list[Line]]:

@@ -55,6 +55,10 @@ const SAID = {
   none: (n) =>
     `The cited lines were not found in the text of page ${n}, so nothing is highlighted. ` +
     "They are shown above.",
+  scan: (n, last) =>
+    `Page ${n} is a scan, read by a model, so nothing can be highlighted. The cited lines are ` +
+    "shown above. To check them, or if the page looks blank here, use Open in the browser's viewer." +
+    (last > n ? ` The cited text runs on to page ${last}.` : ""),
 };
 
 async function show(root) {
@@ -109,9 +113,9 @@ async function show(root) {
   // would mark the wrong text, so nothing is marked instead.
   const hits = text.textDivs.length === content.items.length ? best.hits : [];
   for (const i of hits) text.textDivs[i].classList.add("passage");
-  let outcome = "none";
+  let outcome = "scan" in root.dataset ? "scan" : "none";
   if (hits.length) outcome = best.found === best.wanted ? "all" : "part";
-  document.getElementById("status").textContent = SAID[outcome](number);
+  document.getElementById("status").textContent = SAID[outcome](number, last);
   document.querySelector(".passage")?.scrollIntoView({ block: "center" });
   root.dataset.done = outcome;
 }

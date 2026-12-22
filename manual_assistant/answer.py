@@ -53,6 +53,10 @@ RATINGS_NOTICE = (
     "This answer cites absolute maximum ratings. They are stress limits beyond "
     "which the device may be permanently damaged, not operating conditions."
 )
+OCR_NOTICE = (
+    "This answer cites a page that was read from a scan by a model, which can misread it. "
+    "Check the value against the page."
+)
 CAUTION = re.compile(r"^(caution|warning)\b\s*:?", re.IGNORECASE)
 
 
